@@ -677,8 +677,8 @@ impl KlingService {
                 reply: tx,
             })
             .map_err(|_| "Mesa approval UI is unavailable".to_owned())?;
-        rx.await
-            .map_err(|_| "Kling approval prompt was cancelled".to_owned())
+        let cancelled = "Kling approval prompt was cancelled";
+        rx.await.map_err(|_| cancelled.to_owned())
     }
 
     fn spawn_job_watcher(

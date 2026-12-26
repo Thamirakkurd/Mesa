@@ -1114,8 +1114,7 @@ impl Session {
         let asks = self.shared.take_desk_asks();
         let mut desk_asks = asks.unwrap_or_else(|| crate::own_tasks::DeskPort::new().1);
         let kling_asks = self.shared.kling().take_asks();
-        let mut kling_asks =
-            kling_asks.unwrap_or_else(|| tokio::sync::mpsc::unbounded_channel().1);
+        let mut kling_asks = kling_asks.unwrap_or_else(|| tokio::sync::mpsc::unbounded_channel().1);
         let needs = self.shared.take_program_needs();
         let mut needs = needs.unwrap_or_else(|| tokio::sync::mpsc::unbounded_channel().1);
         let mut assistant_audio_rx = self.assistant_audio_rx.take();

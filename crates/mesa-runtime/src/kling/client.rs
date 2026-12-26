@@ -174,7 +174,8 @@ pub async fn upload_local_file(
     )
     .await?;
     if ticket_res.is_error {
-        return Err(format!("Kling file_upload ticket failed: {}", ticket_res.text));
+        let detail = ticket_res.text;
+        return Err(format!("Kling file_upload ticket failed: {detail}"));
     }
     let ticket_json: Value = serde_json::from_str(&ticket_res.text)
         .map_err(|_| "Kling file_upload ticket returned non-JSON".to_owned())?;
@@ -224,7 +225,8 @@ pub async fn download_asset(
         .await
         .map_err(|err| format!("Kling download failed: {err}"))?;
     if !response.status().is_success() {
-        return Err(format!("Kling download HTTP {}", response.status().as_u16()));
+        let code = response.status().as_u16();
+        return Err(format!("Kling download HTTP {code}"));
     }
     let content_type = response
         .headers()
@@ -418,7 +420,9 @@ async fn post_mcp(
         return Err("HTTP 401 unauthorized".to_owned());
     }
     if !status.is_success() {
-        return Err(format!("Kling MCP HTTP {}: {}", status.as_u16(), text.trim()));
+        let code = status.as_u16();
+        let msg = text.trim();
+        return Err(format!("Kling MCP HTTP {code}: {msg}"));
     }
     Ok((next_session, text))
 }
