@@ -206,7 +206,7 @@ pub fn App() -> Element {
                     MenuTab { app, overlay }
                 }
             }
-            Dock { app, stream, overlay, current, blocked }
+            Dock { app, overlay, current, blocked }
             if draft() {
                 DraftUi { app, stream, overlay }
             }
@@ -222,13 +222,7 @@ pub fn App() -> Element {
 /// Bottom container: toasts, then one floating panel with the composer or key bar above
 /// the tabs. It rides on the keyboard.
 #[component]
-fn Dock(
-    app: Signal<AppModel>,
-    stream: Signal<ActiveStreamState>,
-    overlay: Signal<Overlay>,
-    current: View,
-    blocked: bool,
-) -> Element {
+fn Dock(app: Signal<AppModel>, overlay: Signal<Overlay>, current: View, blocked: bool) -> Element {
     let nav = use_context::<Nav>();
     let picking = use_memo(move || {
         let model = app.read();
@@ -246,7 +240,7 @@ fn Dock(
             div { class: "dock-bar",
                 // Draft UI has the text box while it is open.
                 if current == View::Chat && !(nav.draft)() {
-                    Composer { app, stream, overlay }
+                    Composer { app, overlay }
                 } else if current == View::Terminal {
                     KeyBar {}
                 } else if current == View::Files && picking() {

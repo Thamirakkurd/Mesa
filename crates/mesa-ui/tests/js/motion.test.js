@@ -141,33 +141,6 @@ test('Two fingers zoom a picture, one moves it, and a pull down closes it', () =
     });
 });
 
-test('A task can be dragged to any place below the running one', () => {
-  const row = (kind) => `<div class="work-row ${kind}"><span class="work-mark"></span><span class="work-text">A step</span><span class="work-grip">=</span></div>`;
-  inChrome(`<div class="work-list open"><div class="work-rows">${['done', 'now', 'later', 'later', 'later'].map(row).join('')}</div></div>`,
-    async () => {
-      Element.prototype.setPointerCapture = () => {};
-      const rows = [...document.querySelectorAll('.work-row')];
-      let moved = '';
-      window.onMesaWorkMoved = (from, to) => { moved = `${from} to ${to}`; };
-      const send = (type, y) => rows[4].querySelector('.work-grip').dispatchEvent(
-        new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 7, clientY: y }));
-      const drag = (by) => { send('pointerdown', 500); send('pointermove', 500 + by); };
-      const down = (at) => parseFloat(rows[at].style.translate.split(' ')[1]) || 0;
-
-      drag(-900);
-      check(down(4) === rows[2].offsetTop - rows[4].offsetTop, 'it did not stop below the running step');
-      check(down(2) > 0 && down(3) > 0 && down(1) === 0, 'the others did not make room');
-      send('pointerup', 0);
-      check(moved === '4 to 2', moved);
-
-      moved = '';
-      drag(-900);
-      rows[2].className = 'work-row now';
-      send('pointerup', 0);
-      check(moved === '' && down(4) === 0, 'it went above a step that had begun');
-    });
-});
-
 test('Words stay readable in every wallpaper colour', () => {
   inChrome('<canvas width="1" height="1"></canvas>', async function () {
     const root = document.documentElement;

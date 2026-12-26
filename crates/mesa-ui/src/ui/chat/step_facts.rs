@@ -135,24 +135,6 @@ pub enum Progress {
     Later,
 }
 
-/// Claude's newer versions keep their plan one entry at a time.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TaskChange {
-    New {
-        id: String,
-        text: String,
-        doing: Option<String>,
-    },
-    Changed {
-        id: String,
-        text: Option<String>,
-        progress: Option<Progress>,
-    },
-    Gone {
-        id: String,
-    },
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Body {
     /// A path, a command or text from a file.
@@ -248,38 +230,6 @@ impl Step {
     fn text(&self, keys: &[&str]) -> Option<&str> {
         let text = self.arg(keys)?.as_str()?.trim();
         (!text.is_empty()).then_some(text)
-    }
-
-    /// What this step does to one entry of the plan.
-    pub fn task(&self) -> Option<TaskChange> {
-        if self.failed {
-            return None;
-        }
-        let text = self.text(&["subject"]).map(str::to_owned);
-        match self.name.as_str() {
-            "TaskCreate" => {
-                // Only the answer tells the number: "Task #3 created successfully: …".
-                let answer = self.result.as_deref()?.split_once('#')?.1;
-                let id: String = answer.chars().take_while(char::is_ascii_digit).collect();
-                Some(TaskChange::New {
-                    id,
-                    text: text?,
-                    doing: self.text(&["activeform"]).map(str::to_owned),
-                })
-            }
-            "TaskUpdate" => {
-                let id = self.text(&["taskid"])?.to_owned();
-                let progress = match self.text(&["status"]) {
-                    Some("deleted") => return Some(TaskChange::Gone { id }),
-                    Some("completed") => Some(Progress::Done),
-                    Some("in_progress") => Some(Progress::Now),
-                    Some("pending") => Some(Progress::Later),
-                    _ => None,
-                };
-                Some(TaskChange::Changed { id, text, progress })
-            }
-            _ => None,
-        }
     }
 
     /// The whole plan, if this step says it.

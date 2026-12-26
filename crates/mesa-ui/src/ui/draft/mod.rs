@@ -276,7 +276,7 @@ pub fn DraftUi(
                 }
                 DraftAnswer { app, stream, overlay, before }
                 div { class: "dock-bar",
-                    Composer { app, stream, overlay, draft: true }
+                    Composer { app, overlay, draft: true }
                 }
             }
             if menu() {

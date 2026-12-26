@@ -1,13 +1,12 @@
-//! Floating composer: the list of the work that goes on, attachments, model and mode
-//! chips, and one round button that is mic, send or stop depending on the moment.
+//! Floating composer: attachments, model and mode chips, and one round button
+//! that is mic, send or stop depending on the moment.
 
 use dioxus::prelude::*;
 use mesa_proto::{AttachmentSummary, ClientBody, Notice, OrchestratorPipeline};
 
 use crate::bridge;
-use crate::model::{ActiveStreamState, AppModel, ComposerMode};
+use crate::model::{AppModel, ComposerMode};
 use crate::ui::chat::picture_view::{is_picture, open_picture};
-use crate::ui::chat::work_list::WorkListCard;
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::{ActionRow, PopAnchor, Popover, Press};
 use crate::ui::shell::nav::{use_back_layer, Nav};
@@ -74,7 +73,6 @@ fn slash_matches(app: &Signal<AppModel>, token: Option<&str>) -> Vec<mesa_proto:
 #[component]
 pub fn Composer(
     mut app: Signal<AppModel>,
-    stream: Signal<ActiveStreamState>,
     overlay: Signal<Overlay>,
     /// It stands below Draft UI, small, and always asks one model.
     #[props(default)]
@@ -125,9 +123,6 @@ pub fn Composer(
     };
     rsx! {
         div { class: "{class}",
-            if talks {
-                WorkListCard { app, stream }
-            }
             if !attachments.is_empty() {
                 AttachmentStrip { app, overlay, items: attachments }
             }
@@ -803,7 +798,7 @@ fn send_while_working(mut app: Signal<AppModel>, now: bool) {
 }
 
 /// Say `words` to the model that works. What is being written stays where it is.
-pub(crate) fn say_now(app: Signal<AppModel>, words: &str) {
+fn say_now(app: Signal<AppModel>, words: &str) {
     if let Some(mut fields) = turn_fields(&app, words, None) {
         fields.attachment_ids.clear();
         bridge::send_body(fields.while_working(true));
