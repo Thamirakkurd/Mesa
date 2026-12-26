@@ -40,7 +40,7 @@ const ENTRIES: &[Entry] = &[
         // Built for ARM64 from Mesa3D sources, packaged by `turnip.sh`.
         packages: &["mesa-turnip"],
         commands: &["mesa-turnip"],
-        download_mb: 6,
+        download_mb: 3,
         size_mb: 16,
     },
     Entry {

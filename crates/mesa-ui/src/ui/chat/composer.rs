@@ -936,13 +936,7 @@ mod tests {
 
     #[test]
     fn talk_actions_swap_primary_and_secondary_for_queue_default() {
-        assert_eq!(
-            talk_action_modes(false),
-            (true, "Queue", "Send now. Hold to queue")
-        );
-        assert_eq!(
-            talk_action_modes(true),
-            (false, "Send now", "Queue. Hold to send now")
-        );
+        assert_eq!(talk_action_modes(false), (true, "Queue", "Send now. Hold to queue"));
+        assert_eq!(talk_action_modes(true), (false, "Send now", "Queue. Hold to send now"));
     }
 }

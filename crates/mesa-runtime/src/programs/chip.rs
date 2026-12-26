@@ -19,10 +19,8 @@ pub fn of(data: &Path, id: &str) -> String {
         return String::new();
     }
     let driver = debian::folder(data).join("usr/lib/mesa-turnip/libturnip.so");
-    if !Path::new(CHIP).exists()
-        || !driver.is_file()
-        || ubuntu_rootfs_dir(data).join(OFF).exists()
-    {
+    let off = ubuntu_rootfs_dir(data).join(OFF).exists();
+    if !Path::new(CHIP).exists() || !driver.is_file() || off {
         return NOT_USED.to_owned();
     }
     let said = debian::folder(data).join(SHARE).join("chip");
