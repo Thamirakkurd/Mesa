@@ -774,6 +774,8 @@ pub enum ClientBody {
     SignOutKling,
     /// Save the sanitized Phase-1 Kling route discovery trace into the workspace.
     ExportKlingTrace,
+    /// Start official Kling AI OAuth 2.1 PKCE login inside `KlingSheet`.
+    ConnectKlingOAuth,
     /// Open one isolated research WebView sheet (`"reddit"` | `"x"` | `"youtube"`).
     OpenWebMcp {
         site: String,

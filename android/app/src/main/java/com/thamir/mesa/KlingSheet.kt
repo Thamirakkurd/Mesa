@@ -64,19 +64,49 @@ class KlingSheet(
     private var webView: WebView? = null
     private var popupWebView: WebView? = null
     private var loadedOnce = false
+    private var oauthCallbackPort = 0
     private var lastSubtitle = "Sign in to your Kling account"
 
     val isVisible: Boolean
         get() = container?.visibility == View.VISIBLE
 
-    /** Handle one daemon host request (`open` | `refresh` | `sign_out`). */
+    /** Handle one daemon host request (`open` | `refresh` | `sign_out` | `close` | `authorize\t<url>`). */
     fun handle(command: String) {
+        if (command.startsWith("authorize\t")) {
+            val url = command.substringAfter('\t')
+            authorize(url)
+            return
+        }
         when (command) {
             "open" -> open()
             "refresh" -> refresh()
             "sign_out" -> signOut()
+            "close" -> {
+                oauthCallbackPort = 0
+                hide()
+            }
             else -> Log.w(TAG, "unknown kling command: $command")
         }
+    }
+
+    /** Open the official Kling OAuth 2.1 authorize page inside the signed-in Kling WebView. */
+    private fun authorize(url: String) {
+        val parsed = try {
+            Uri.parse(url)
+        } catch (_: Exception) {
+            return
+        }
+        val redirect = parsed.getQueryParameter("redirect_uri")
+        oauthCallbackPort = redirect?.let { Uri.parse(it).port }?.takeIf { it > 0 } ?: 0
+        ensureUi()
+        applyLook()
+        applyInsets()
+        container?.visibility = View.VISIBLE
+        container?.bringToFront()
+        updateSubtitle("Authorize Mesa to use Kling credits")
+        val view = ensureWebView()
+        loadedOnce = true
+        view.loadUrl(url)
     }
 
     /** Show the Kling sheet on top of Mesa and load Kling if not yet opened. */
@@ -382,6 +412,9 @@ class KlingSheet(
                     return true
                 }
                 val host = url.host?.lowercase().orEmpty()
+                if (scheme == "http" && host == "127.0.0.1" && oauthCallbackPort > 0 && url.port == oauthCallbackPort) {
+                    return false
+                }
                 if (isAllowedInSheet(host)) {
                     return false
                 }
@@ -527,7 +560,7 @@ class KlingSheet(
     companion object {
         private const val TAG = "KlingSheet"
         private const val PROFILE = "kling"
-        private const val KLING_HOME_URL = "https://app.klingai.com/global/"
+        private const val KLING_HOME_URL = "https://kling.ai/app"
         private const val MAX_BRIDGE_CHARS = 65_536
 
         private val ALLOWED_HOST_SUFFIXES = listOf(
@@ -642,10 +675,10 @@ class KlingSheet(
                     walkQuota(val, depth + 1, hints);
                     continue;
                   }
-                  if ((low === 'userid' || low === 'user_id' || low === 'uid') && val) {
+                  if ((low === 'userid' || low === 'user_id' || low === 'uid') && typeof val === 'number' && val > 0) {
                     hints.signedIn = true;
                   }
-                  if ((low === 'username' || low === 'nickname' || low === 'nick_name' || low === 'name') &&
+                  if ((low === 'username' || low === 'nickname' || low === 'nick_name') &&
                       typeof val === 'string' && val.trim() && !hints.label) {
                     hints.label = val.trim().slice(0, 48);
                   }
@@ -701,7 +734,7 @@ class KlingSheet(
                 }
 
                 var pathLow = parsed.pathname.toLowerCase();
-                var isAccountRoute = /account|user|point|credit|member|benefit|quota|subscr|vip|profile|wallet|asset|me/.test(pathLow);
+                var isAccountRoute = /\/user\/(login_status|profile_and_features)|\/account|\/point|\/credit|\/member|\/benefit|\/quota|\/wallet/.test(pathLow);
                 if (!isAccountRoute || !resJson || typeof resJson !== 'object') return;
 
                 var code = resJson.result !== undefined ? resJson.result :
@@ -709,9 +742,19 @@ class KlingSheet(
                 if (status === 401 || code === 401 || code === 40100) {
                   state.signed_in = false;
                   state.needs_attention = true;
-                  state.detail = 'Session requires sign-in on klingai.com';
+                  state.detail = 'Session requires sign-in on kling.ai';
                   emitStatus();
                   return;
+                }
+                if (resJson.data && typeof resJson.data.login === 'boolean') {
+                  state.signed_in = resJson.data.login;
+                  state.needs_attention = false;
+                  state.detail = resJson.data.login ? ('Signed in on ' + parsed.host) : ('Not signed in on ' + parsed.host);
+                  if (resJson.data.userProfile && resJson.data.userProfile.userName) {
+                    state.account_label = String(resJson.data.userProfile.userName).slice(0, 48);
+                  }
+                  emitStatus();
+                  if (!resJson.data.login) return;
                 }
 
                 var hints = { signedIn: false, credits: null, plan: '', label: '' };

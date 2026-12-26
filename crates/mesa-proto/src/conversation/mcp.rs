@@ -159,6 +159,9 @@ impl McpServerConfig {
 pub struct KlingStatus {
     /// Whether an authenticated consumer session was observed in `KlingSheet`.
     pub signed_in: bool,
+    /// Whether official Kling OAuth 2.1 MCP access is connected (`https://kling.ai/mcp`).
+    #[serde(default)]
+    pub oauth_connected: bool,
     /// True when Kling asked for login or a human verification check.
     pub needs_attention: bool,
     /// Consumer subscription label when observed (e.g. `"Pro"`, `"Standard"`).
@@ -182,13 +185,18 @@ impl KlingStatus {
     pub fn badge(&self) -> String {
         if self.needs_attention {
             "Needs sign-in".to_owned()
+        } else if self.oauth_connected {
+            match self.credits_remaining {
+                Some(credits) => format!("{credits} cr"),
+                None => "MCP connected".to_owned(),
+            }
         } else if self.signed_in {
             match self.credits_remaining {
                 Some(credits) => format!("{credits} cr"),
-                None => "Signed in".to_owned(),
+                None => "Web signed in".to_owned(),
             }
         } else {
-            "Not signed in".to_owned()
+            "Not connected".to_owned()
         }
     }
 }

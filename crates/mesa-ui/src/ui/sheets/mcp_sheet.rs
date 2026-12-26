@@ -284,7 +284,7 @@ fn KlingMcpRow(
     let status_badge = status.badge();
     let status_class = if status.needs_attention {
         "status-badge warn"
-    } else if status.signed_in {
+    } else if status.oauth_connected || status.signed_in {
         "status-badge ok"
     } else {
         "status-badge"
@@ -305,16 +305,7 @@ fn KlingMcpRow(
         .as_ref()
         .map(|test| test.detail.clone())
         .unwrap_or_default();
-    let open_label = if status.signed_in && !status.needs_attention {
-        "Open Kling"
-    } else {
-        "Sign in"
-    };
-    let open_class = if status.signed_in && !status.needs_attention {
-        "btn"
-    } else {
-        "btn primary"
-    };
+    let show_sign_out = status.oauth_connected || status.signed_in;
     let summary = kling_summary_line(&status);
 
     rsx! {
@@ -345,11 +336,19 @@ fn KlingMcpRow(
                     }
                     if enabled { "Enabled" } else { "Disabled" }
                 }
+                if !status.oauth_connected {
+                    button {
+                        class: "btn primary",
+                        r#type: "button",
+                        onclick: move |_| bridge::send_body(ClientBody::ConnectKlingOAuth),
+                        "Connect Kling MCP"
+                    }
+                }
                 button {
-                    class: "{open_class}",
+                    class: "btn",
                     r#type: "button",
                     onclick: move |_| bridge::send_body(ClientBody::OpenKling),
-                    "{open_label}"
+                    "Open Kling"
                 }
                 button {
                     class: "btn",
@@ -373,7 +372,7 @@ fn KlingMcpRow(
                         "Save trace ({status.captured_routes})"
                     }
                 }
-                if status.signed_in {
+                if show_sign_out {
                     if signing_out() {
                         button {
                             class: "btn",
@@ -432,7 +431,7 @@ fn kling_summary_line(status: &KlingStatus) -> String {
         if !status.detail.is_empty() {
             status.detail.clone()
         } else {
-            "Consumer Kling WebView session. Sign in once to share quota and enable MCP tools."
+            "Connect official Kling MCP (OAuth) for video, image & audio generation with consumer credits and always-ask approval."
                 .to_owned()
         }
     } else {

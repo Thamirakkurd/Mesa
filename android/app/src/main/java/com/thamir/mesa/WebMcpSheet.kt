@@ -796,7 +796,11 @@ class WebMcpSheet(private val activity: Activity) {
                   window.MesaWebMcp.reportRpc(reqId, ok, typeof data === 'string' ? data : JSON.stringify(data, null, 2));
                 }
                 function trim(s, n) {
-                  s = String(s || '');
+                  s = String(s || '').replace(/\s+/g, ' ').trim();
+                  return s.length > n ? s.slice(0, n) + '…' : s;
+                }
+                function trimMultiline(s, n) {
+                  s = String(s || '').trim();
                   return s.length > n ? s.slice(0, n) + '…' : s;
                 }
                 function mapPost(d) {
@@ -811,7 +815,7 @@ class WebMcpSheet(private val activity: Activity) {
                     created_utc: d.created_utc || 0,
                     url: d.url || '',
                     permalink: d.permalink ? 'https://www.reddit.com' + d.permalink : '',
-                    selftext: trim(d.selftext, 1200)
+                    selftext: trimMultiline(d.selftext, 1200)
                   };
                 }
                 function walkComments(children, depth, out, cap) {
@@ -826,7 +830,7 @@ class WebMcpSheet(private val activity: Activity) {
                       score: c.score || 0,
                       depth: depth,
                       created_utc: c.created_utc || 0,
-                      body: trim(c.body, 1000)
+                      body: trimMultiline(c.body, 1000)
                     });
                     if (c.replies && c.replies.data && c.replies.data.children) {
                       walkComments(c.replies.data.children, depth + 1, out, cap);
@@ -841,58 +845,179 @@ class WebMcpSheet(private val activity: Activity) {
                   if (/^[a-z0-9]{4,12}$/i.test(raw)) return raw;
                   return '';
                 }
+                function parseShredditPostEl(el, bodyCap) {
+                  var rawId = (el.getAttribute('id') || '').replace(/^t3_/, '');
+                  var perm = el.getAttribute('permalink') || '';
+                  var sub = (el.getAttribute('subreddit-prefixed-name') || el.getAttribute('subreddit-name') || '').replace(/^r\//i, '');
+                  var bodyEl = el.querySelector('[slot="text-body"], [id$="-post-rtjson-content"], .md');
+                  return {
+                    id: rawId || extractPostId(perm),
+                    subreddit: sub,
+                    title: trim(el.getAttribute('post-title') || (el.querySelector('h1, [slot="title"]') || {}).textContent || '', 300),
+                    author: (el.getAttribute('author') || '').replace(/^u\//i, ''),
+                    score: Number(el.getAttribute('score') || 0),
+                    num_comments: Number(el.getAttribute('comment-count') || 0),
+                    created_utc: el.getAttribute('created-timestamp') || '',
+                    url: el.getAttribute('content-href') || (perm ? 'https://www.reddit.com' + perm : ''),
+                    permalink: perm ? (perm.startsWith('http') ? perm : 'https://www.reddit.com' + perm) : '',
+                    selftext: bodyEl ? trimMultiline(bodyEl.textContent, bodyCap || 1200) : ''
+                  };
+                }
+                function parseShredditComments(doc, cap) {
+                  var els = doc.querySelectorAll('shreddit-comment');
+                  var out = [];
+                  for (var i = 0; i < els.length && out.length < cap; i++) {
+                    var el = els[i];
+                    var bodyEl = el.querySelector('[slot="comment"], [id$="-comment-rtjson-content"], .md');
+                    var body = bodyEl ? trimMultiline(bodyEl.textContent, 1000) : '';
+                    if (!body) continue;
+                    out.push({
+                      id: (el.getAttribute('thingid') || '').replace(/^t1_/, ''),
+                      author: el.getAttribute('author') || '[deleted]',
+                      score: Number(el.getAttribute('score') || 0),
+                      depth: Number(el.getAttribute('depth') || 0),
+                      body: body
+                    });
+                  }
+                  return out;
+                }
+                function parseSearchCards(doc, limit) {
+                  var items = [];
+                  var seen = {};
+                  var posts = doc.querySelectorAll('shreddit-post');
+                  for (var i = 0; i < posts.length && items.length < limit; i++) {
+                    var p = parseShredditPostEl(posts[i], 600);
+                    if (p.title && !seen[p.permalink || p.title]) {
+                      seen[p.permalink || p.title] = true;
+                      items.push(p);
+                    }
+                  }
+                  if (items.length > 0) return items;
+                  var links = doc.querySelectorAll('a[data-testid="post-title"], a[data-testid="post-title-text"], a[href*="/comments/"]');
+                  for (var j = 0; j < links.length && items.length < limit; j++) {
+                    var a = links[j];
+                    var href = a.getAttribute('href') || '';
+                    var pid = extractPostId(href);
+                    var title = trim(a.textContent, 300);
+                    if (!pid || !title || title.length < 4 || seen[pid]) continue;
+                    seen[pid] = true;
+                    var subMatch = href.match(/\/r\/([^/]+)\//i);
+                    var card = a.closest('search-telemetry-tracker, article, [data-testid="search-post-unit"], div');
+                    var metaText = card ? trim(card.textContent, 400) : '';
+                    items.push({
+                      id: pid,
+                      subreddit: subMatch ? subMatch[1] : '',
+                      title: title,
+                      author: '',
+                      score: 0,
+                      num_comments: 0,
+                      permalink: href.startsWith('http') ? href : 'https://www.reddit.com' + href,
+                      snippet: metaText !== title ? metaText : ''
+                    });
+                  }
+                  return items;
+                }
+                async function fetchHtmlFallback(htmlUrl, actionName, limit, cLimit) {
+                  var hRes = await fetch(htmlUrl, {
+                    credentials: 'include',
+                    headers: { 'Accept': 'text/html,application/xhtml+xml' }
+                  });
+                  if (!hRes.ok) return { ok: false, error: 'Reddit HTML HTTP ' + hRes.status };
+                  var html = await hRes.text();
+                  var doc = new DOMParser().parseFromString(html, 'text/html');
+                  if (actionName === 'reddit_post') {
+                    var postEl = doc.querySelector('shreddit-post');
+                    var post = postEl ? parseShredditPostEl(postEl, 8000) : null;
+                    var comments = parseShredditComments(doc, cLimit);
+                    if (!comments.length) {
+                      var partial = doc.querySelector('faceplate-partial[src*="/comments/"], faceplate-partial[src*="comment-tree"]');
+                      var partialSrc = partial ? partial.getAttribute('src') : '';
+                      if (partialSrc) {
+                        try {
+                          var cRes = await fetch(partialSrc, { credentials: 'include' });
+                          if (cRes.ok) {
+                            var cDoc = new DOMParser().parseFromString(await cRes.text(), 'text/html');
+                            comments = parseShredditComments(cDoc, cLimit);
+                          }
+                        } catch (_) {}
+                      }
+                    }
+                    if (!post && !comments.length) {
+                      return { ok: false, error: 'Could not extract Reddit post content' };
+                    }
+                    return { ok: true, data: { post: post, comment_count: comments.length, comments: comments } };
+                  }
+                  var items = parseSearchCards(doc, limit);
+                  if (actionName === 'reddit_user' && !items.length) {
+                    var uComments = parseShredditComments(doc, limit);
+                    if (uComments.length) return { ok: true, data: { count: uComments.length, items: uComments } };
+                  }
+                  return { ok: true, data: { count: items.length, items: items } };
+                }
                 try {
                   var limit = Math.min(Math.max(Number(args.limit || 10), 1), 25);
-                  var url = '';
+                  var cLimit = Math.min(Math.max(Number(args.comment_limit || 40), 1), 100);
+                  var jsonUrl = '';
+                  var htmlUrl = '';
                   if (action === 'reddit_search') {
                     var q = encodeURIComponent(String(args.query || ''));
                     var sub = String(args.subreddit || '').trim().replace(/^r\//i, '');
                     var sort = encodeURIComponent(String(args.sort || 'relevance'));
                     var t = encodeURIComponent(String(args.time || 'all'));
-                    url = sub
+                    jsonUrl = sub
                       ? '/r/' + encodeURIComponent(sub) + '/search.json?q=' + q + '&restrict_sr=1&sort=' + sort + '&t=' + t + '&limit=' + limit + '&raw_json=1'
                       : '/search.json?q=' + q + '&sort=' + sort + '&t=' + t + '&limit=' + limit + '&raw_json=1';
+                    htmlUrl = sub
+                      ? '/r/' + encodeURIComponent(sub) + '/search/?q=' + q + '&sort=' + sort + '&t=' + t
+                      : '/search/?q=' + q + '&sort=' + sort + '&t=' + t;
                   } else if (action === 'reddit_subreddit') {
                     var subName = String(args.subreddit || '').trim().replace(/^r\//i, '');
                     var sSort = encodeURIComponent(String(args.sort || 'hot'));
                     var sTime = encodeURIComponent(String(args.time || 'day'));
-                    url = '/r/' + encodeURIComponent(subName) + '/' + sSort + '.json?t=' + sTime + '&limit=' + limit + '&raw_json=1';
+                    jsonUrl = '/r/' + encodeURIComponent(subName) + '/' + sSort + '.json?t=' + sTime + '&limit=' + limit + '&raw_json=1';
+                    htmlUrl = '/r/' + encodeURIComponent(subName) + '/' + sSort + '/?t=' + sTime;
                   } else if (action === 'reddit_post') {
                     var postId = extractPostId(args.url_or_id);
                     if (!postId) { reply(false, 'Could not parse Reddit post id from url_or_id'); return; }
                     var pSort = encodeURIComponent(String(args.sort || 'top'));
-                    var cLimit = Math.min(Math.max(Number(args.comment_limit || 40), 1), 100);
-                    url = '/comments/' + encodeURIComponent(postId) + '.json?sort=' + pSort + '&limit=' + cLimit + '&depth=4&raw_json=1';
+                    jsonUrl = '/comments/' + encodeURIComponent(postId) + '.json?sort=' + pSort + '&limit=' + cLimit + '&depth=4&raw_json=1';
+                    htmlUrl = '/comments/' + encodeURIComponent(postId) + '/?sort=' + pSort;
                   } else if (action === 'reddit_user') {
                     var user = String(args.username || '').trim().replace(/^u\//i, '');
                     var kind = encodeURIComponent(String(args.kind || 'overview'));
-                    url = '/user/' + encodeURIComponent(user) + '/' + kind + '.json?limit=' + limit + '&raw_json=1';
+                    jsonUrl = '/user/' + encodeURIComponent(user) + '/' + kind + '.json?limit=' + limit + '&raw_json=1';
+                    htmlUrl = '/user/' + encodeURIComponent(user) + '/' + (kind === 'overview' ? '' : kind + '/');
                   } else {
                     reply(false, 'Unknown Reddit action: ' + action);
                     return;
                   }
-                  var res = await fetch(url, { credentials: 'include', headers: { 'Accept': 'application/json' } });
-                  if (res.status === 401 || res.status === 403) {
-                    if (window.MesaWebMcp) {
-                      window.MesaWebMcp.reportStatus(JSON.stringify({
-                        signed_in: false,
-                        needs_attention: true,
-                        detail: 'Reddit blocked request (HTTP ' + res.status + '); sign in via MCP menu'
-                      }));
+                  var res = await fetch(jsonUrl, { credentials: 'include', headers: { 'Accept': 'application/json' } });
+                  var ct = (res.headers && res.headers.get('content-type')) || '';
+                  if (!res.ok || ct.indexOf('json') < 0) {
+                    var fb = await fetchHtmlFallback(htmlUrl, action, limit, cLimit);
+                    if (fb.ok) { reply(true, fb.data); return; }
+                    if (res.status === 401 || res.status === 403) {
+                      if (window.MesaWebMcp) {
+                        window.MesaWebMcp.reportStatus(JSON.stringify({
+                          signed_in: false,
+                          needs_attention: true,
+                          detail: 'Reddit blocked request (HTTP ' + res.status + '); sign in via MCP menu'
+                        }));
+                      }
+                      reply(false, 'Reddit returned HTTP ' + res.status + ' and HTML fallback failed (' + fb.error + ')');
+                      return;
                     }
-                    reply(false, 'Reddit returned HTTP ' + res.status + ' — open Reddit in Mesa MCP menu to sign in');
+                    reply(false, fb.error || ('Reddit HTTP ' + res.status));
                     return;
                   }
-                  if (!res.ok) { reply(false, 'Reddit HTTP ' + res.status); return; }
                   var data = await res.json();
                   if (action === 'reddit_post' && Array.isArray(data) && data.length >= 2) {
                     var postNode = data[0] && data[0].data && data[0].data.children && data[0].data.children[0];
                     var post = postNode && postNode.data ? mapPost(postNode.data) : null;
-                    if (post && postNode && postNode.data) post.selftext = trim(postNode.data.selftext, 8000);
+                    if (post && postNode && postNode.data) post.selftext = trimMultiline(postNode.data.selftext, 8000);
                     var comments = [];
-                    var cCap = Math.min(Math.max(Number(args.comment_limit || 40), 1), 100);
                     if (data[1] && data[1].data && data[1].data.children) {
-                      walkComments(data[1].data.children, 0, comments, cCap);
+                      walkComments(data[1].data.children, 0, comments, cLimit);
                     }
                     reply(true, { post: post, comment_count: comments.length, comments: comments });
                     return;
@@ -910,7 +1035,7 @@ class WebMcpSheet(private val activity: Activity) {
                         subreddit: ch.data.subreddit || '',
                         author: ch.data.author || '',
                         score: ch.data.score || 0,
-                        body: trim(ch.data.body, 1000),
+                        body: trimMultiline(ch.data.body, 1000),
                         permalink: ch.data.permalink ? 'https://www.reddit.com' + ch.data.permalink : ''
                       });
                     }
@@ -950,12 +1075,33 @@ class WebMcpSheet(private val activity: Activity) {
                   var m = raw.match(/(?:v=|youtu\.be\/|\/shorts\/|\/live\/|\/embed\/)([A-Za-z0-9_-]{11})/);
                   return m ? m[1] : '';
                 }
+                function decodeSingleQuotedJs(str) {
+                  return str.replace(/\\x([0-9A-Fa-f]{2})/g, function(_, h) {
+                    return String.fromCharCode(parseInt(h, 16));
+                  }).replace(/\\u([0-9A-Fa-f]{4})/g, function(_, h) {
+                    return String.fromCharCode(parseInt(h, 16));
+                  }).replace(/\\'/g, "'").replace(/\\\\/g, '\\');
+                }
                 function extractJsonObject(html, markers) {
                   for (var m = 0; m < markers.length; m++) {
                     var idx = html.indexOf(markers[m]);
                     if (idx < 0) continue;
-                    var start = html.indexOf('{', idx + markers[m].length);
-                    if (start < 0) continue;
+                    var p = idx + markers[m].length;
+                    while (p < html.length && html.charCodeAt(p) <= 32) p++;
+                    if (html[p] === "'") {
+                      var end = p + 1, escQ = false;
+                      while (end < html.length) {
+                        var c = html.charCodeAt(end);
+                        if (escQ) { escQ = false; }
+                        else if (c === 92) { escQ = true; }
+                        else if (c === 39) { break; }
+                        end++;
+                      }
+                      try { return JSON.parse(decodeSingleQuotedJs(html.slice(p + 1, end))); } catch (_) {}
+                      continue;
+                    }
+                    var start = html.indexOf('{', p);
+                    if (start < 0 || start - p > 16) continue;
                     var depth = 0, inStr = false, esc = false;
                     for (var i = start; i < html.length; i++) {
                       var ch = html.charCodeAt(i);
@@ -976,6 +1122,28 @@ class WebMcpSheet(private val activity: Activity) {
                     }
                   }
                   return null;
+                }
+                function getInnertubeConfig() {
+                  var key = (window.ytcfg && window.ytcfg.get && window.ytcfg.get('INNERTUBE_API_KEY')) || '';
+                  var ctx = (window.ytcfg && window.ytcfg.get && window.ytcfg.get('INNERTUBE_CONTEXT')) || null;
+                  if (ctx && ctx.client) {
+                    ctx = JSON.parse(JSON.stringify(ctx));
+                    ctx.client.hl = 'en';
+                  }
+                  return { key: key, context: ctx };
+                }
+                async function innertubePost(endpoint, payload) {
+                  var cfg = getInnertubeConfig();
+                  if (!cfg.key || !cfg.context) return null;
+                  var body = Object.assign({ context: cfg.context }, payload);
+                  var res = await fetch('/youtubei/v1/' + endpoint + '?key=' + encodeURIComponent(cfg.key), {
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body)
+                  });
+                  if (!res.ok) return null;
+                  return await res.json();
                 }
                 function readText(node) {
                   if (!node) return '';
@@ -1020,7 +1188,7 @@ class WebMcpSheet(private val activity: Activity) {
                   }
                 }
                 function findCommentsToken(obj, depth) {
-                  if (!obj || typeof obj !== 'object' || depth > 14) return '';
+                  if (!obj || typeof obj !== 'object' || depth > 16) return '';
                   if (Array.isArray(obj)) {
                     for (var i = 0; i < obj.length; i++) {
                       var found = findCommentsToken(obj[i], depth + 1);
@@ -1087,26 +1255,35 @@ class WebMcpSheet(private val activity: Activity) {
                 }
                 try {
                   if (action === 'youtube_search') {
-                    var q = encodeURIComponent(String(args.query || ''));
+                    var query = String(args.query || '');
                     var limit = Math.min(Math.max(Number(args.limit || 10), 1), 20);
-                    var sRes = await fetch('/results?search_query=' + q, { credentials: 'include' });
-                    if (!sRes.ok) { reply(false, 'YouTube search HTTP ' + sRes.status); return; }
-                    var sHtml = await sRes.text();
-                    var sData = extractJsonObject(sHtml, ['var ytInitialData = ', 'window["ytInitialData"] = ', 'ytInitialData = ']);
+                    var sData = await innertubePost('search', { query: query });
+                    if (!sData) {
+                      var sRes = await fetch('/results?search_query=' + encodeURIComponent(query), { credentials: 'include' });
+                      if (!sRes.ok) { reply(false, 'YouTube search HTTP ' + sRes.status); return; }
+                      var sHtml = await sRes.text();
+                      sData = extractJsonObject(sHtml, ['var ytInitialData = ', 'window["ytInitialData"] = ', 'ytInitialData = ']);
+                    }
                     if (!sData) { reply(false, 'Could not parse YouTube search results'); return; }
                     var videos = [];
                     collectVideos(sData, videos, limit, {});
-                    reply(true, { query: args.query, count: videos.length, videos: videos });
+                    reply(true, { query: query, count: videos.length, videos: videos });
                     return;
                   }
 
                   var vid = extractVideoId(args.url_or_id);
                   if (!vid) { reply(false, 'Could not parse YouTube video id from url_or_id'); return; }
-                  var wRes = await fetch('/watch?v=' + encodeURIComponent(vid) + '&hl=en', { credentials: 'include' });
-                  if (!wRes.ok) { reply(false, 'YouTube watch HTTP ' + wRes.status); return; }
-                  var html = await wRes.text();
-                  var player = extractJsonObject(html, ['var ytInitialPlayerResponse = ', 'window["ytInitialPlayerResponse"] = ', 'ytInitialPlayerResponse = ']);
-                  var initialData = extractJsonObject(html, ['var ytInitialData = ', 'window["ytInitialData"] = ', 'ytInitialData = ']);
+                  var player = await innertubePost('player', { videoId: vid });
+                  var initialData = null;
+                  var watchHtml = '';
+                  if (!player || !player.videoDetails || !player.videoDetails.title) {
+                    var wRes = await fetch('/watch?v=' + encodeURIComponent(vid) + '&hl=en', { credentials: 'include' });
+                    if (wRes.ok) {
+                      watchHtml = await wRes.text();
+                      player = extractJsonObject(watchHtml, ['var ytInitialPlayerResponse = ', 'window["ytInitialPlayerResponse"] = ', 'ytInitialPlayerResponse = ']) || player;
+                      initialData = extractJsonObject(watchHtml, ['var ytInitialData = ', 'window["ytInitialData"] = ', 'ytInitialData = ']);
+                    }
+                  }
                   var vd = (player && player.videoDetails) || {};
                   var micro = (player && player.microformat && player.microformat.playerMicroformatRenderer) || {};
                   var tracks = (player && player.captions && player.captions.playerCaptionsTracklistRenderer && player.captions.playerCaptionsTracklistRenderer.captionTracks) || [];
@@ -1188,22 +1365,19 @@ class WebMcpSheet(private val activity: Activity) {
 
                   if (action === 'youtube_comments') {
                     var cLimit = Math.min(Math.max(Number(args.limit || 25), 1), 50);
-                    var token = initialData ? findCommentsToken(initialData, 0) : '';
+                    var nextPage = await innertubePost('next', { videoId: vid });
+                    var token = findCommentsToken(nextPage || initialData, 0);
+                    if (!token && !watchHtml) {
+                      var cwRes = await fetch('/watch?v=' + encodeURIComponent(vid) + '&hl=en', { credentials: 'include' });
+                      if (cwRes.ok) {
+                        var cwHtml = await cwRes.text();
+                        var cwData = extractJsonObject(cwHtml, ['var ytInitialData = ', 'window["ytInitialData"] = ', 'ytInitialData = ']);
+                        token = findCommentsToken(cwData, 0);
+                      }
+                    }
                     if (!token) { reply(false, 'Comments are disabled or unavailable for video ' + vid); return; }
-                    var apiKeyMatch = html.match(/"INNERTUBE_API_KEY"\s*:\s*"([^"]+)"/);
-                    var apiKey = (apiKeyMatch && apiKeyMatch[1]) || (window.ytcfg && window.ytcfg.get && window.ytcfg.get('INNERTUBE_API_KEY')) || '';
-                    var ctx = (window.ytcfg && window.ytcfg.get && window.ytcfg.get('INNERTUBE_CONTEXT')) || {
-                      client: { clientName: 'WEB', clientVersion: '2.20250101.00.00', hl: 'en' }
-                    };
-                    if (!apiKey) { reply(false, 'Could not locate YouTube InnerTube key'); return; }
-                    var nRes = await fetch('/youtubei/v1/next?key=' + encodeURIComponent(apiKey), {
-                      method: 'POST',
-                      credentials: 'include',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ context: ctx, continuation: token })
-                    });
-                    if (!nRes.ok) { reply(false, 'YouTube comments HTTP ' + nRes.status); return; }
-                    var nJson = await nRes.json();
+                    var nJson = await innertubePost('next', { continuation: token });
+                    if (!nJson) { reply(false, 'Could not fetch YouTube comments continuation'); return; }
                     var comments = [];
                     collectComments(nJson, comments, cLimit);
                     reply(true, { video_id: vid, title: vd.title || '', count: comments.length, comments: comments });
@@ -1307,20 +1481,23 @@ class WebMcpSheet(private val activity: Activity) {
                 }
                 function readCount(article, testId) {
                   var btn = article.querySelector('[data-testid="' + testId + '"]');
-                  if (!btn) return '';
-                  return (btn.innerText || btn.getAttribute('aria-label') || '').trim();
+                  if (!btn) return '0';
+                  var raw = (btn.innerText || btn.getAttribute('aria-label') || '').trim();
+                  var m = raw.match(/^([\d.,]+[KMB]?)/i);
+                  return m ? m[1] : (raw || '0');
                 }
                 function scrapeTweets(limit) {
                   var nodes = document.querySelectorAll('article[data-testid="tweet"]');
                   var out = [];
                   var seen = {};
+                  var pageIdMatch = (location.pathname || '').match(/\/status\/(\d+)/);
                   for (var i = 0; i < nodes.length && out.length < limit; i++) {
                     var art = nodes[i];
                     var timeEl = art.querySelector('time');
                     var linkEl = timeEl ? timeEl.closest('a') : art.querySelector('a[href*="/status/"]');
                     var href = linkEl ? (linkEl.getAttribute('href') || '') : '';
                     var idMatch = href.match(/\/status\/(\d+)/);
-                    var id = idMatch ? idMatch[1] : ('dom_' + i);
+                    var id = idMatch ? idMatch[1] : (i === 0 && pageIdMatch ? pageIdMatch[1] : ('dom_' + i));
                     if (seen[id]) continue;
                     seen[id] = true;
                     var textEl = art.querySelector('[data-testid="tweetText"]');
@@ -1328,9 +1505,10 @@ class WebMcpSheet(private val activity: Activity) {
                     var userRaw = userEl ? (userEl.innerText || '') : '';
                     var handleMatch = userRaw.match(/@[A-Za-z0-9_]+/);
                     var authorName = userRaw.split('\n')[0] || '';
+                    var postUrl = href ? 'https://x.com' + href : (i === 0 && pageIdMatch ? location.href : '');
                     out.push({
                       id: id,
-                      url: href ? 'https://x.com' + href : '',
+                      url: postUrl,
                       author_name: authorName.trim(),
                       handle: handleMatch ? handleMatch[0] : '',
                       timestamp: timeEl ? (timeEl.getAttribute('datetime') || '') : '',

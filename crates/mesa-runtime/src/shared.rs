@@ -85,6 +85,7 @@ impl Shared {
         let (desk, desk_asks) = DeskPort::new();
         let (needs, needed) = tokio::sync::mpsc::unbounded_channel();
         let web_mcp = Arc::new(crate::web_mcp::WebMcpService::new(Arc::clone(&transport)));
+        let kling = Arc::new(crate::kling::KlingService::new(data_dir.join("workspace")));
         Self {
             epoch: AtomicU64::new(0),
             seq: AtomicU64::new(0),
@@ -98,7 +99,7 @@ impl Shared {
             guest_jobs: crate::ubuntu::GuestJobs::default(),
             app_id: Mutex::new(app_id),
             pilot,
-            kling: Arc::new(crate::kling::KlingService::new()),
+            kling,
             web_mcp,
             pilot_port: AtomicU16::new(0),
             desk,
@@ -430,6 +431,9 @@ impl Shared {
             // Single chokepoint for every vault load (startup JNI bridge,
             // device flow, settings): the pilot CI tools mirror the token.
             self.pilot.set_github_token(&value);
+        }
+        if id == crate::kling::oauth::OAUTH_VAULT_SLOT {
+            self.kling.load_tokens_json(&value);
         }
     }
 

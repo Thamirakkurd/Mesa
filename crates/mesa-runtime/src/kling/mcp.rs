@@ -1,9 +1,11 @@
-//! Built-in `mesa-kling` MCP JSON-RPC handler.
+//! Built-in `mesa-kling` MCP JSON-RPC handler proxying Kling's official MCP.
 //!
-//! Phase 1 exposes read-only account/quota inspection and capability discovery
-//! over the same authenticated loopback bridge as `mesa-pilot` and `mesa-tasks`.
-//! Credit-spending generation and edit tools join in Phase 2 behind Mesa's
-//! always-ask approval card once live consumer routes are verified.
+//! Exposes Mesa's local helpers (`kling_account`, `kling_capabilities`,
+//! `kling_upload_file`, `kling_download`) alongside every live tool advertised
+//! by `https://kling.ai/mcp`. Read-only tools are auto-allowed; every
+//! credit-spending or mutating tool always blocks on Mesa's approval card.
+
+use std::sync::Arc;
 
 use mesa_proto::{McpServerConfig, McpTestResult};
 use serde_json::{json, Value};
@@ -16,30 +18,55 @@ pub const SERVER: &str = "mesa-kling";
 /// Subcommand passed to `/usr/local/bin/mesa-pilot` to reach this server.
 pub const ARGUMENT: &str = "kling";
 
-/// Read-only Kling tools that cost zero credits and never mutate account state.
-pub const FREE_TOOLS: &[&str] = &["kling_account", "kling_capabilities"];
+/// Read-only / 0-credit Kling tools auto-allowed in Claude Code and Codex.
+///
+/// Every generation, edit, create or delete tool is deliberately excluded and
+/// additionally gated by Mesa's in-daemon always-ask approval card.
+pub const FREE_TOOLS: &[&str] = &[
+    "kling_account",
+    "kling_capabilities",
+    "kling_upload_file",
+    "kling_download",
+    "who_am_i",
+    "query_membership_and_credits",
+    "query_tasks",
+    "element_list",
+    "element_get",
+    "motion_library_list",
+    "voice_list",
+    "skill_catalog",
+];
 
 const PROTOCOL: &str = "2024-11-05";
 const METHOD_NOT_FOUND: i64 = -32601;
 
-/// Number of tools advertised by [`handle_line`].
-pub fn tool_count() -> u32 {
-    FREE_TOOLS.len() as u32
+/// True when `name` is a 0-credit read-only/helper tool that never spends credits.
+pub fn is_read_only_tool(name: &str) -> bool {
+    FREE_TOOLS.contains(&name)
+}
+
+/// Number of built-in Mesa Kling helper tools always advertised even offline.
+pub fn helper_tool_count() -> u32 {
+    4
 }
 
 /// Offline fallback probe used when no live [`KlingService`] handle is supplied.
 pub fn probe_offline(server: &McpServerConfig) -> McpTestResult {
-    let count = tool_count();
+    let count = helper_tool_count();
     McpTestResult {
         server_id: server.id.clone(),
         ok: false,
         tool_count: count,
-        detail: format!("{count} tools · Open Kling in MCP menu to sign in"),
+        detail: format!("{count} tools · Tap Connect Kling MCP in MCP menu"),
     }
 }
 
 /// Answer one newline-delimited JSON-RPC 2.0 request. Notifications get no reply.
-pub fn handle_line(line: &str, kling: &KlingService) -> Option<String> {
+pub async fn handle_line(
+    line: &str,
+    chat_session_id: &str,
+    kling: &Arc<KlingService>,
+) -> Option<String> {
     let request: Value = serde_json::from_str(line).ok()?;
     let id = request.get("id").filter(|id| !id.is_null())?.clone();
     let params = request.get("params").cloned().unwrap_or(Value::Null);
@@ -48,15 +75,22 @@ pub fn handle_line(line: &str, kling: &KlingService) -> Option<String> {
             let asked = params.get("protocolVersion").and_then(Value::as_str);
             json!({
                 "protocolVersion": asked.unwrap_or(PROTOCOL),
-                "capabilities": { "tools": { "listChanged": false } },
+                "capabilities": { "tools": { "listChanged": true } },
                 "serverInfo": { "name": SERVER, "version": env!("CARGO_PKG_VERSION") },
             })
         }
         "ping" => json!({}),
-        "tools/list" => json!({ "tools": tool_defs() }),
+        "tools/list" => {
+            let tools = merged_tool_defs(kling).await;
+            json!({ "tools": tools })
+        }
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            let answer = call_tool(name, kling);
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let answer = call_tool(name, args, chat_session_id, kling).await;
             let failed = answer.is_err();
             let text = answer.unwrap_or_else(|err| err);
             json!({ "content": [{ "type": "text", "text": text }], "isError": failed })
@@ -69,41 +103,114 @@ pub fn handle_line(line: &str, kling: &KlingService) -> Option<String> {
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string())
 }
 
-fn tool_defs() -> Value {
-    json!([
+async fn merged_tool_defs(kling: &KlingService) -> Vec<Value> {
+    let mut defs = helper_tool_defs();
+    let upstream = kling.ensure_upstream_tools().await;
+    for mut tool in upstream {
+        let Some(name) = tool.get("name").and_then(Value::as_str).map(str::to_owned) else {
+            continue;
+        };
+        if defs
+            .iter()
+            .any(|existing| existing.get("name").and_then(Value::as_str) == Some(name.as_str()))
         {
-            "name": "kling_account",
-            "description": "Check the user's Kling AI consumer subscription status, remaining credits, quota summary and sign-in state (0 credits).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false
-            }
-        },
-        {
-            "name": "kling_capabilities",
-            "description": "List available Kling MCP capabilities, credit-approval policy and discovered consumer web routes (0 credits).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false
+            continue;
+        }
+        if !is_read_only_tool(&name) {
+            if let Some(obj) = tool.as_object_mut() {
+                const NOTE: &str =
+                    "[Always asks user confirmation in Mesa before spending Kling credits]";
+                let prev = obj
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let next = if prev.is_empty() {
+                    NOTE.to_owned()
+                } else {
+                    format!("{prev} {NOTE}")
+                };
+                obj.insert("description".to_owned(), Value::String(next));
             }
         }
-    ])
+        defs.push(tool);
+    }
+    defs
 }
 
-fn call_tool(name: &str, kling: &KlingService) -> Result<String, String> {
+fn helper_tool_defs() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "kling_account",
+            "description": "Check the user's live Kling AI consumer subscription tier, remaining credits, quota summary and OAuth connection state (0 credits).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "kling_capabilities",
+            "description": "List available Kling MCP tools, credit-approval policy (always_ask), auto-download directory and live connection status (0 credits).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "kling_upload_file",
+            "description": "Upload a local file inside /workspace/ (image, video or audio) to Kling and return a public URL for image_to_video, omni_ref_video, motion_control or voice_create (0 credits).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Workspace path such as /workspace/mesa/hero.png." }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "kling_download",
+            "description": "Download a finished Kling asset URL (preferably works[].urlWithoutWatermark) into /workspace/.mesa/kling/ (0 credits).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "HTTPS Kling asset URL." },
+                    "name": { "type": "string", "description": "Optional output filename stem without extension." }
+                },
+                "required": ["url"],
+                "additionalProperties": false
+            }
+        }),
+    ]
+}
+
+async fn call_tool(
+    name: &str,
+    args: Value,
+    chat_session_id: &str,
+    kling: &Arc<KlingService>,
+) -> Result<String, String> {
     match name {
         "kling_account" => {
-            let status = kling.status();
-            let action_hint = if status.needs_attention {
-                "Kling needs user sign-in or verification: ask the user to open MCP servers -> mesa-kling -> Open Kling."
-            } else if !status.signed_in {
-                "Not signed in yet: ask the user to open MCP servers -> mesa-kling -> Open Kling and sign into their Kling consumer account."
+            let status = if kling.is_oauth_connected() {
+                kling
+                    .refresh_from_mcp()
+                    .await
+                    .unwrap_or_else(|_| kling.status())
             } else {
-                "Signed in."
+                kling.status()
+            };
+            let action_hint = if status.oauth_connected {
+                "OAuth connected to https://kling.ai/mcp. Call who_am_i for exact live models and parameter constraints before submitting generation jobs."
+            } else if status.signed_in {
+                "Signed into Kling web, but OAuth MCP is not connected yet: ask the user to open MCP servers -> mesa-kling -> Connect Kling MCP."
+            } else {
+                "Not connected yet: ask the user to open MCP servers -> mesa-kling -> Connect Kling MCP."
             };
             let payload = json!({
+                "oauth_connected": status.oauth_connected,
                 "signed_in": status.signed_in,
                 "needs_attention": status.needs_attention,
                 "plan": status.plan,
@@ -111,7 +218,6 @@ fn call_tool(name: &str, kling: &KlingService) -> Result<String, String> {
                 "quota_summary": status.quota_summary,
                 "account_label": status.account_label,
                 "detail": status.detail,
-                "captured_routes": status.captured_routes,
                 "updated_at_ms": status.updated_at_ms,
                 "hint": action_hint,
             });
@@ -119,30 +225,48 @@ fn call_tool(name: &str, kling: &KlingService) -> Result<String, String> {
         }
         "kling_capabilities" => {
             let status = kling.status();
+            let upstream: Vec<String> = kling
+                .ensure_upstream_tools()
+                .await
+                .iter()
+                .filter_map(|t| t.get("name").and_then(Value::as_str).map(str::to_owned))
+                .collect();
             let payload = json!({
-                "phase": 1,
-                "plan_type": "consumer_webview_bridge",
-                "credit_approval_policy": "always_ask",
-                "auto_download_dir": ".mesa/kling/",
-                "auto_wake_chat_on_finish": true,
-                "signed_in": status.signed_in,
+                "phase": 2,
+                "backend": "official_kling_oauth_mcp",
+                "endpoint": super::oauth::MCP_URL,
+                "oauth_connected": status.oauth_connected,
+                "plan": status.plan,
                 "credits_remaining": status.credits_remaining,
+                "credit_approval_policy": "always_ask",
+                "auto_download_dir": "/workspace/.mesa/kling/",
+                "auto_wake_chat_on_finish": true,
                 "read_only_tools": FREE_TOOLS,
-                "planned_phase2_tools": [
-                    "kling_jobs",
-                    "kling_status",
-                    "kling_download",
-                    "kling_cancel",
-                    "kling_generate_video",
-                    "kling_generate_image",
-                    "kling_edit_video"
-                ],
-                "captured_route_count": status.captured_routes,
-                "captured_routes": kling.route_summaries(),
+                "upstream_tools": upstream,
             });
             Ok(serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string()))
         }
-        other => Err(format!("unknown mesa-kling tool '{other}'")),
+        "kling_upload_file" => {
+            let path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "kling_upload_file requires a non-empty 'path'".to_owned())?;
+            kling.upload_workspace_file(path).await
+        }
+        "kling_download" => {
+            let url = args
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "kling_download requires a non-empty 'url'".to_owned())?;
+            let stem = args.get("name").and_then(Value::as_str);
+            kling.download_to_workspace(url, stem).await
+        }
+        other if !other.is_empty() => kling.call_upstream(chat_session_id, other, args).await,
+        _ => Err("missing mesa-kling tool name".to_owned()),
     }
 }
 
@@ -152,31 +276,32 @@ mod tests {
 
     use super::*;
 
-    fn ask(line: &str, kling: &KlingService) -> Value {
-        let answer = handle_line(line, kling).expect("an answer");
+    async fn ask(line: &str, kling: &Arc<KlingService>) -> Value {
+        let answer = handle_line(line, "ses_1", kling).await.expect("an answer");
         serde_json::from_str(&answer).expect("JSON")
     }
 
-    #[test]
-    fn mcp_handshake_and_read_only_tools_work() {
-        let kling = KlingService::new();
+    #[tokio::test]
+    async fn mcp_handshake_and_helper_tools_work() {
+        let kling = Arc::new(KlingService::default());
         kling.apply_status_json(r#"{"signed_in":true,"plan":"Pro","credits_remaining":1500}"#);
 
         let hello = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#;
         assert_eq!(
-            ask(hello, &kling)["result"]["protocolVersion"],
+            ask(hello, &kling).await["result"]["protocolVersion"],
             "2025-06-18"
         );
         let ready = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
-        assert!(handle_line(ready, &kling).is_none());
+        assert!(handle_line(ready, "ses_1", &kling).await.is_none());
 
-        let list = ask(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, &kling);
-        assert_eq!(list["result"]["tools"].as_array().map(Vec::len), Some(2));
+        let list = ask(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, &kling).await;
+        assert_eq!(list["result"]["tools"].as_array().map(Vec::len), Some(4));
 
         let account = ask(
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kling_account","arguments":{}}}"#,
             &kling,
-        );
+        )
+        .await;
         assert_eq!(account["result"]["isError"], false);
         let body = account["result"]["content"][0]["text"]
             .as_str()
@@ -187,15 +312,13 @@ mod tests {
         let caps = ask(
             r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"kling_capabilities","arguments":{}}}"#,
             &kling,
-        );
+        )
+        .await;
         assert_eq!(caps["result"]["isError"], false);
         let caps_text = &caps["result"]["content"][0]["text"];
         assert!(caps_text.as_str().expect("text").contains("always_ask"));
 
-        let unknown = ask(
-            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"kling_nope","arguments":{}}}"#,
-            &kling,
-        );
-        assert_eq!(unknown["result"]["isError"], true);
+        assert!(is_read_only_tool("query_tasks"));
+        assert!(!is_read_only_tool("text_to_video"));
     }
 }

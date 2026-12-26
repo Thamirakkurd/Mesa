@@ -1347,6 +1347,7 @@ fn mcp_transport_and_secret_slots_round_trip() {
     roundtrip_client(ClientBody::RefreshKling);
     roundtrip_client(ClientBody::SignOutKling);
     roundtrip_client(ClientBody::ExportKlingTrace);
+    roundtrip_client(ClientBody::ConnectKlingOAuth);
     roundtrip_client(ClientBody::OpenWebMcp {
         site: "reddit".to_owned(),
     });
@@ -1366,6 +1367,7 @@ fn mcp_transport_and_secret_slots_round_trip() {
     }));
     roundtrip_daemon(DaemonBody::KlingStatus(mesa_proto::KlingStatus {
         signed_in: true,
+        oauth_connected: true,
         needs_attention: false,
         plan: "Pro".to_owned(),
         credits_remaining: Some(2040),

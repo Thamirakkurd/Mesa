@@ -378,7 +378,7 @@ impl Session {
         self.say_for_the_user(chat, text).await;
     }
 
-    async fn say_for_the_user(&mut self, chat: SessionSummary, text: String) {
+    pub(super) async fn say_for_the_user(&mut self, chat: SessionSummary, text: String) {
         // What the user has picked for the next question stays with it.
         let picked = std::mem::take(&mut self.pending_turn_attachments);
         self.on_send_user_message_with_arm(

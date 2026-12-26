@@ -1113,6 +1113,9 @@ impl Session {
         // Without its sender this one is silent.
         let asks = self.shared.take_desk_asks();
         let mut desk_asks = asks.unwrap_or_else(|| crate::own_tasks::DeskPort::new().1);
+        let kling_asks = self.shared.kling().take_asks();
+        let mut kling_asks =
+            kling_asks.unwrap_or_else(|| tokio::sync::mpsc::unbounded_channel().1);
         let needs = self.shared.take_program_needs();
         let mut needs = needs.unwrap_or_else(|| tokio::sync::mpsc::unbounded_channel().1);
         let mut assistant_audio_rx = self.assistant_audio_rx.take();
@@ -1210,6 +1213,7 @@ impl Session {
                 Some(req) = permission_rx.recv() => self.on_permission_request(req).await,
                 Some(ev) = aux_rx.recv() => self.on_aux_event(ev).await,
                 Some(ask) = desk_asks.recv() => self.on_desk_ask(ask).await,
+                Some(ask) = kling_asks.recv() => self.on_kling_ask(ask).await,
                 Some(need) = needs.recv() => self.on_program_need(need).await,
                 Some(ev) = assistant_worker_rx.recv() => self.on_assistant_worker_event(ev).await,
                 Some(sound) = async {

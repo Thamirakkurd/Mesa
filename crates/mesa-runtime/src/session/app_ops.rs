@@ -332,7 +332,8 @@ impl Session {
             command @ (ClientBody::OpenKling
             | ClientBody::RefreshKling
             | ClientBody::SignOutKling
-            | ClientBody::ExportKlingTrace) => {
+            | ClientBody::ExportKlingTrace
+            | ClientBody::ConnectKlingOAuth) => {
                 self.on_kling_command(command).await;
             }
             command @ (ClientBody::OpenWebMcp { .. }

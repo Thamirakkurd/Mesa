@@ -60,6 +60,56 @@ impl Session {
         true
     }
 
+    /// Always-ask approval card for a credit-spending Kling MCP tool call.
+    pub(super) async fn register_kling_approval(
+        &mut self,
+        chat_session_id: String,
+        tool_name: String,
+        summary: String,
+        target: String,
+        preview: String,
+        reply: oneshot::Sender<(bool, Option<String>)>,
+    ) {
+        let session_id = if chat_session_id.trim().is_empty() {
+            self.load_app_data()
+                .await
+                .and_then(|d| d.active_session_id)
+                .unwrap_or_default()
+        } else {
+            chat_session_id
+        };
+        let (perm_tx, perm_rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let outcome = match perm_rx.await {
+                Ok(PermissionReply {
+                    decision: PermissionDecision::AllowOnce | PermissionDecision::AllowForSession,
+                    ..
+                }) => (true, None),
+                Ok(PermissionReply { reason, .. }) => (false, reason),
+                Err(_) => (false, None),
+            };
+            let _ = reply.send(outcome);
+        });
+        let prompt = PermissionPrompt {
+            request_id: mesa_core::new_id("kling_perm"),
+            session_id: session_id.clone(),
+            source_label: "Kling AI · Consumer Credits".to_owned(),
+            tool_name,
+            summary,
+            command_or_target: target,
+            input_preview: preview,
+            // Never allow session-level bypass for credit-spending Kling calls.
+            session_rule_label: None,
+            questions: Vec::new(),
+        };
+        let entry = PendingPermission {
+            prompt,
+            chat_session_id: session_id,
+            reply: perm_tx,
+        };
+        let _ = self.register_permission(entry).await;
+    }
+
     /// Forward a user decision to the waiting run. Returns whether a
     /// pending prompt matched (the caller emits `PermissionResolved`).
     pub(super) async fn respond_permission(
@@ -153,15 +203,17 @@ impl Session {
     /// FGS/live-update text while any prompt is pending, via the existing
     /// `pilot_status` host call (step text only; no Kotlin change).
     fn show_waiting_permission_status(&self) {
-        if self.pending_permissions.is_empty() {
+        let Some(latest) = self.pending_permissions.last() else {
             return;
-        }
+        };
         let update = PilotStatusUpdate::active("Waiting for permission approval");
         self.shared.pilot().emit_status(update);
-        let _ = self.shared.transport.host_request(
-            "notify",
-            "Permission approval needed\nClaude is waiting for your decision",
-        );
+        let note = if latest.prompt.source_label.starts_with("Kling") {
+            format!("Kling credit approval needed\n{}", latest.prompt.summary)
+        } else {
+            "Permission approval needed\nClaude is waiting for your decision".to_owned()
+        };
+        let _ = self.shared.transport.host_request("notify", &note);
     }
 
     fn clear_waiting_permission_status(&self) {

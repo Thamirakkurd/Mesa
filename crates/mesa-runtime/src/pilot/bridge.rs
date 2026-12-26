@@ -42,6 +42,8 @@ const LAUNCH_ACK_KEY: &str = "mesa_launch_ack";
 const TASKS_KEY: &str = "mesa_tasks_of";
 /// JSON key selecting the built-in `mesa-kling` MCP server.
 const KLING_KEY: &str = "mesa_kling";
+/// Optional chat id carried on `mesa-kling` connections for approval & wakeup.
+const KLING_CHAT_KEY: &str = "mesa_chat";
 /// JSON key selecting one of the built-in research WebView MCPs (`reddit` | `x` | `youtube`).
 const WEB_MCP_KEY: &str = "mesa_web_mcp";
 /// JSON key of a call of `mesa-run`, and of the process that it comes from.
@@ -108,7 +110,7 @@ enum BridgeAuth {
     /// Bridge token, for the triggers and tasks of this chat.
     Tasks(String),
     /// Bridge token, for the built-in Kling AI consumer MCP server.
-    Kling,
+    Kling(String),
     /// Bridge token, for one built-in research WebView MCP (`reddit` | `x` | `youtube`).
     WebMcp(WebMcpSite),
     /// Bridge token, to run a program of the Linux beside Ubuntu.
@@ -143,7 +145,12 @@ fn parse_bridge_auth(line: &str, expected: &str) -> Option<BridgeAuth> {
         return Some(BridgeAuth::Tasks(chat.as_str()?.to_owned()));
     }
     if object.get(KLING_KEY).and_then(serde_json::Value::as_bool) == Some(true) {
-        return Some(BridgeAuth::Kling);
+        let chat = object
+            .get(KLING_CHAT_KEY)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        return Some(BridgeAuth::Kling(chat));
     }
     if let Some(site_key) = object.get(WEB_MCP_KEY).and_then(serde_json::Value::as_str) {
         return WebMcpSite::parse(site_key).map(BridgeAuth::WebMcp);
@@ -235,7 +242,7 @@ pub async fn start_pilot_bridge_full(
 enum BridgeRoute {
     Pilot,
     Tasks(crate::own_tasks::DeskLink),
-    Kling(Arc<KlingService>),
+    Kling(String, Arc<KlingService>),
     WebMcp(WebMcpSite, Arc<WebMcpService>),
 }
 
@@ -289,8 +296,8 @@ async fn serve_connection(
             session_id,
             ..Place::default()
         })),
-        BridgeAuth::Kling => match kling {
-            Some(kling) => BridgeRoute::Kling(kling),
+        BridgeAuth::Kling(chat) => match kling {
+            Some(kling) => BridgeRoute::Kling(chat, kling),
             None => {
                 let _ = write_half.shutdown().await;
                 return;
@@ -315,7 +322,7 @@ async fn serve_connection(
     };
     // A model may think for long before it wants to wake up again.
     let idle = match route {
-        BridgeRoute::Tasks(_) | BridgeRoute::Kling(_) | BridgeRoute::WebMcp(..) => {
+        BridgeRoute::Tasks(_) | BridgeRoute::Kling(..) | BridgeRoute::WebMcp(..) => {
             TASKS_IDLE_TIMEOUT
         }
         BridgeRoute::Pilot => IDLE_TIMEOUT,
@@ -339,7 +346,9 @@ async fn serve_connection(
         let line = String::from_utf8_lossy(&buffer);
         let response = match &route {
             BridgeRoute::Tasks(desk) => crate::own_tasks::mcp::handle_line(line.trim(), desk).await,
-            BridgeRoute::Kling(kling) => kling_mcp::handle_line(line.trim(), kling),
+            BridgeRoute::Kling(chat, kling) => {
+                kling_mcp::handle_line(line.trim(), chat, kling).await
+            }
             BridgeRoute::WebMcp(site, svc) => {
                 web_mcp_proto::handle_line(line.trim(), *site, svc).await
             }
@@ -380,8 +389,8 @@ pub fn guest_bridge_script(port: u16, token: &str) -> String {
          printf '{{\"{BRIDGE_AUTH_KEY}\":\"%s\",\"{TASKS_KEY}\":\"%s\"}}\\n' \
          \"$MESA_BRIDGE_TOKEN\" \"${{{CHAT_ENV}//[^A-Za-z0-9_-]/}}\" >&3\n\
          elif [ \"${{1:-}}\" = {kling_arg} ]; then\n\
-         printf '{{\"{BRIDGE_AUTH_KEY}\":\"%s\",\"{KLING_KEY}\":true}}\\n' \
-         \"$MESA_BRIDGE_TOKEN\" >&3\n\
+         printf '{{\"{BRIDGE_AUTH_KEY}\":\"%s\",\"{KLING_KEY}\":true,\"{KLING_CHAT_KEY}\":\"%s\"}}\\n' \
+         \"$MESA_BRIDGE_TOKEN\" \"${{{CHAT_ENV}//[^A-Za-z0-9_-]/}}\" >&3\n\
          elif [ \"${{1:-}}\" = reddit ] || [ \"${{1:-}}\" = x ] || [ \"${{1:-}}\" = youtube ]; then\n\
          printf '{{\"{BRIDGE_AUTH_KEY}\":\"%s\",\"{WEB_MCP_KEY}\":\"%s\"}}\\n' \
          \"$MESA_BRIDGE_TOKEN\" \"$1\" >&3\n\
@@ -544,7 +553,7 @@ mod tests {
                 r#"{"mesa_bridge_auth":"deadbeef","mesa_kling":true}"#,
                 token
             ),
-            Some(BridgeAuth::Kling)
+            Some(BridgeAuth::Kling(String::new()))
         );
         assert_eq!(
             parse_bridge_auth(
@@ -612,7 +621,7 @@ mod tests {
     async fn a_cli_reaches_the_kling_mcp_server() {
         let dir = tempfile::tempdir().expect("a folder");
         let pilot = Arc::new(PilotService::new(dir.path(), "com.thamir.mesa"));
-        let kling = Arc::new(KlingService::new());
+        let kling = Arc::new(KlingService::new(dir.path().to_path_buf()));
         kling.apply_status_json(r#"{"signed_in":true,"plan":"Pro","credits_remaining":980}"#);
         let (desk, _asks) = DeskPort::new();
         let port =

@@ -139,8 +139,19 @@ impl Session {
             return;
         };
         if server.is_kling() {
-            let result = self.shared.kling().probe(&server);
-            let _ = self.aux_tx.send(AuxEvent::McpTestResult(result));
+            let kling = self.shared.kling();
+            if kling.is_oauth_connected() {
+                let tx = self.aux_tx.clone();
+                tokio::spawn(async move {
+                    let _ = kling.refresh_from_mcp().await;
+                    let result = kling.probe(&server);
+                    let _ = tx.send(AuxEvent::McpTestResult(result));
+                });
+                self.emit_notice("mcp", true, "Testing Kling MCP…").await;
+            } else {
+                let result = kling.probe(&server);
+                let _ = self.aux_tx.send(AuxEvent::McpTestResult(result));
+            }
             return;
         }
         if server.is_web_research() {
@@ -265,6 +276,11 @@ impl Session {
     /// Handle Kling WebView actions triggered from the MCP Servers sheet.
     pub(super) async fn on_kling_command(&mut self, body: ClientBody) {
         match body {
+            ClientBody::ConnectKlingOAuth => {
+                self.shared
+                    .kling()
+                    .start_oauth(std::sync::Arc::clone(&self.shared.transport));
+            }
             ClientBody::OpenKling => {
                 if let Err(err) = self.shared.transport.host_request("kling", "open") {
                     self.emit_notice("mcp", false, format!("Could not open Kling: {err}"))
@@ -272,7 +288,14 @@ impl Session {
                 }
             }
             ClientBody::RefreshKling => {
-                if let Err(err) = self.shared.transport.host_request("kling", "refresh") {
+                if self.shared.kling().is_oauth_connected() {
+                    let kling = self.shared.kling();
+                    tokio::spawn(async move {
+                        let _ = kling.refresh_from_mcp().await;
+                    });
+                    self.emit_notice("mcp", true, "Refreshing Kling credits & tools…")
+                        .await;
+                } else if let Err(err) = self.shared.transport.host_request("kling", "refresh") {
                     self.emit_notice("mcp", false, format!("Could not refresh Kling: {err}"))
                         .await;
                 } else {
@@ -282,7 +305,7 @@ impl Session {
             }
             ClientBody::SignOutKling => {
                 let _ = self.shared.transport.host_request("kling", "sign_out");
-                let status = self.shared.kling().clear_session();
+                let status = self.shared.kling().sign_out();
                 self.emit(DaemonBody::KlingStatus(status)).await;
                 self.emit_notice("mcp", true, "Signed out of Kling").await;
             }
@@ -308,6 +331,111 @@ impl Session {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Handle async requests from the Kling MCP proxy (approval, tokens, job completion).
+    pub(super) async fn on_kling_ask(&mut self, ask: crate::kling::KlingAsk) {
+        match ask {
+            crate::kling::KlingAsk::Approve {
+                chat_session_id,
+                tool_name,
+                summary,
+                target,
+                preview,
+                reply,
+            } => {
+                self.register_kling_approval(
+                    chat_session_id,
+                    tool_name,
+                    summary,
+                    target,
+                    preview,
+                    reply,
+                )
+                .await;
+            }
+            crate::kling::KlingAsk::SaveTokens { json } => {
+                let slot = crate::kling::oauth::OAUTH_VAULT_SLOT;
+                self.shared.set_provider_key(slot, &json);
+                if let Err(err) = self.shared.transport.persist_provider_key(slot, &json) {
+                    log::error!("Kling OAuth token persistence failed: {err}");
+                }
+            }
+            crate::kling::KlingAsk::StatusChanged(status) => {
+                self.emit(DaemonBody::KlingStatus(status)).await;
+            }
+            crate::kling::KlingAsk::Notice { ok, text } => {
+                self.emit_notice("mcp", ok, text).await;
+            }
+            crate::kling::KlingAsk::JobFinished {
+                chat_session_id,
+                generation_id,
+                tool_name,
+                saved_paths,
+                error,
+            } => {
+                self.wake_chat_from_kling(
+                    chat_session_id,
+                    generation_id,
+                    tool_name,
+                    saved_paths,
+                    error,
+                )
+                .await;
+            }
+        }
+    }
+
+    async fn wake_chat_from_kling(
+        &mut self,
+        chat_session_id: String,
+        generation_id: String,
+        tool_name: String,
+        saved_paths: Vec<String>,
+        error: Option<String>,
+    ) {
+        let status = self.shared.kling().status();
+        let credits_line = match status.credits_remaining {
+            Some(cr) => format!("Remaining Kling credits: {cr}."),
+            None => String::new(),
+        };
+        let head = format!("Kling {tool_name} ({generation_id})");
+        let (title, body) = match error {
+            Some(err) => {
+                let msg = format!("{head} failed: {err}. {credits_line}");
+                ("Kling job failed", msg.trim().to_owned())
+            }
+            None => {
+                let files = if saved_paths.is_empty() {
+                    "No downloadable files returned; call query_tasks for details.".to_owned()
+                } else {
+                    format!("Saved to:\n{}", saved_paths.join("\n"))
+                };
+                let msg = format!("{head} finished. {files}\n{credits_line}");
+                ("Kling render ready", msg.trim().to_owned())
+            }
+        };
+        let Some(data) = self.load_app_data().await else {
+            return;
+        };
+        let target_id = if chat_session_id.trim().is_empty() {
+            data.active_session_id.clone()
+        } else {
+            Some(chat_session_id)
+        };
+        let chat = target_id
+            .as_deref()
+            .and_then(|id| data.sessions.iter().find(|s| s.id == id))
+            .cloned();
+        let notify_chat = chat.as_ref().map(|c| c.id.as_str()).unwrap_or("");
+        let _ = self
+            .shared
+            .transport
+            .host_request("notify", &format!("{title}\n{body}\n{notify_chat}"));
+        if let Some(chat) = chat {
+            let wake_text = format!("{}Kling {tool_name}]\n{body}", mesa_proto::WOKE_UP);
+            self.say_for_the_user(chat, wake_text).await;
         }
     }
 
