@@ -341,16 +341,16 @@ mod tests {
             ..McpServerConfig::default()
         };
         assert!(!svc.probe(&reddit_server).ok);
-        let updated = svc
-            .apply_status_json("reddit", r#"{"signed_in":true,"account_label":"u/alice"}"#)
-            .expect("updated");
+        let payload = r#"{"signed_in":true,"account_label":"u/alice"}"#;
+        let updated = svc.apply_status_json("reddit", payload).expect("updated");
         assert_eq!(updated.badge(), "u/alice");
         assert!(svc.probe(&reddit_server).ok);
 
         let svc_clone = Arc::clone(&svc);
         let caller = tokio::spawn(async move {
+            let args = json!({"query": "rust"});
             svc_clone
-                .call_rpc(WebMcpSite::Reddit, "reddit_search", json!({"query": "rust"}))
+                .call_rpc(WebMcpSite::Reddit, "reddit_search", args)
                 .await
         });
         tokio::task::yield_now().await;
