@@ -64,7 +64,8 @@ part() {
     [ ! -s "$work/left" ] || echo "  FAILED"
     part "stopping, with vroot" python3 "$root/native/vroot/host.py" "${with_vroot[@]}"
 
-    # vroot's own test, as an ordinary user and with links switched on.
+    # Use Mesa's strict mode here too. The upstream -0 fast mode bypasses
+    # fstat(fd), so it cannot report the emulated link count on open files.
     echo '#!/bin/sh
 exit 42' >"$guest/test/shebang_test.sh"
     chmod 755 "$guest/test/shebang_test.sh"
@@ -74,7 +75,7 @@ exit 42' >"$guest/test/shebang_test.sh"
     ln -s "$termux/.l2s.reloc0001" "$guest/test/relocated_proot_hl"
     gcc -O2 -pthread "$work/bin/guest_torture.c" -o "$guest/test/guest_torture"
     part "vroot's own test" env -i "${home[@]}" VROOT_FORCE_L2S=1 "$work/bin/libvroot.so" \
-        -r "$guest" -0 -l -b /usr:/usr:ro -w / /test/guest_torture
+        -r "$guest" --strict-id0 -l -b /usr:/usr:ro -w / /test/guest_torture
 } | tee "$out/report.txt"
 grep -q FAILED "$out/report.txt" && exit 1
 echo "all of it works"
