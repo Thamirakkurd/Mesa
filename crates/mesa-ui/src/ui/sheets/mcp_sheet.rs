@@ -76,9 +76,7 @@ pub fn McpServersSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> E
     .collect();
     let rows: Vec<_> = servers
         .iter()
-        .filter(|row| {
-            !row.builtin && !row.is_pilot() && !row.is_kling() && !row.is_web_research()
-        })
+        .filter(|row| !row.builtin && !row.is_pilot() && !row.is_kling() && !row.is_web_research())
         .map(|server| {
             let scope = scope_label(server, &project_names);
             (server.clone(), scope, tests.get(&server.id).cloned())

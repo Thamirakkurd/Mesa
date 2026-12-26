@@ -147,10 +147,7 @@ impl WebMcpService {
 
     /// Current statuses for all built-in research sites in deterministic order.
     pub fn all_statuses(&self) -> Vec<WebAccountStatus> {
-        let guard = self
-            .statuses
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let guard = self.statuses.lock().unwrap_or_else(PoisonError::into_inner);
         WebMcpSite::ALL
             .iter()
             .map(|&site| {
@@ -172,10 +169,7 @@ impl WebMcpService {
                 return None;
             }
         };
-        let mut guard = self
-            .statuses
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.statuses.lock().unwrap_or_else(PoisonError::into_inner);
         let entry = guard
             .entry(site.key().to_owned())
             .or_insert_with(|| default_status(site));
@@ -198,10 +192,7 @@ impl WebMcpService {
     /// Reset one site's status after sign-out in the MCP menu.
     pub fn clear_session(&self, site_key: &str) -> Option<WebAccountStatus> {
         let site = WebMcpSite::parse(site_key)?;
-        let mut guard = self
-            .statuses
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.statuses.lock().unwrap_or_else(PoisonError::into_inner);
         let next = WebAccountStatus {
             site: site.key().to_owned(),
             detail: "Signed out".to_owned(),

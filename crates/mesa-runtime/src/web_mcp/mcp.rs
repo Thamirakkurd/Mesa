@@ -67,7 +67,10 @@ pub fn probe_offline(server: &McpServerConfig) -> McpTestResult {
     let detail = if site.works_as_guest() {
         format!("{count} tools · Ready (guest mode)")
     } else {
-        format!("{count} tools · Open {} in MCP menu to sign in", site.label())
+        format!(
+            "{count} tools · Open {} in MCP menu to sign in",
+            site.label()
+        )
     };
     McpTestResult {
         server_id: server.id.clone(),
@@ -98,7 +101,10 @@ pub async fn handle_line(line: &str, site: WebMcpSite, service: &WebMcpService) 
         "tools/list" => json!({ "tools": tool_defs(site) }),
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
             let answer = call_tool(site, name, args, service).await;
             let failed = answer.is_err();
             let text = answer.unwrap_or_else(|err| err);
