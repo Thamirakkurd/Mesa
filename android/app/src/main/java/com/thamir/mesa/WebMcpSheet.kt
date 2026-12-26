@@ -173,7 +173,7 @@ class WebMcpSheet(private val activity: Activity) {
     }
 
     /** Show one site's isolated WebView sheet on top of Mesa. */
-    fun open(site: Site) {
+    private fun open(site: Site) {
         ensureUi()
         val slot = slots.getValue(site)
         val view = ensureWebView(slot)
@@ -198,7 +198,7 @@ class WebMcpSheet(private val activity: Activity) {
     }
 
     /** Reload one site in place (hidden or visible) to refresh its status. */
-    fun refresh(site: Site) {
+    private fun refresh(site: Site) {
         ensureUi()
         val slot = slots.getValue(site)
         val view = ensureWebView(slot)
@@ -214,7 +214,7 @@ class WebMcpSheet(private val activity: Activity) {
     }
 
     /** Clear cookies and storage in the site's isolated profile. */
-    fun signOut(site: Site) {
+    private fun signOut(site: Site) {
         val slot = slots.getValue(site)
         if (activeSite == site) {
             hide()
