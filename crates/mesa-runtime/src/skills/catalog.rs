@@ -70,7 +70,7 @@ const ARTIFACT_BODY: &str = r#"# Project artifact inspector
 - Summarize failures with file and line references instead of raw stack dumps.
 "#;
 
-const BOB_BODY: &str = r#"# Modeling with Bob
+const BOB_BODY: &str = r##"# Modeling with Bob
 
 `bob` is preinstalled on `PATH` (no download needed) and runs offline on the phone's CPU. Save outputs in the project folder and link them in your reply so Mesa shows PNG, GIF and GLB files inline.
 
@@ -94,7 +94,7 @@ Run `bob spec` first: the language, the commands and an example. More only when 
 - No dicts, and no step in a slice: `[xs[i] for i in range(0, len(xs), 2)]`; lists join with `+`.
 - Realistic renders: texture large surfaces with `mat(m, texture=, rough_tex=, bump_tex=, tscale=)`, give smooth height maps a strong `bump=` (10 to 30), split leaves and grass into 2 or 3 parts in slightly different colours, light with `world(physical=)` and a low sun, and keep the camera low. Water: sink `mat("water", depth=, shader="ripple")` a little into its bed. A cut box must clear the solid on every side, or a thin lid is left over.
 - Motion (`render(frames=)` reruns the script with `t`): waves as travelling sines with `omega = sqrt(9.81 * k)`; wind as sway that grows and lags toward the twigs, a phase offset per limb from `rand(id)`, plus fast leaf flutter.
-"#;
+"##;
 
 /// The complete curated catalog, in stable Discover order.
 pub fn catalog_entries() -> Vec<CatalogEntry> {
