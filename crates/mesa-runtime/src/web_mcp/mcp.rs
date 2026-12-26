@@ -55,8 +55,11 @@ pub fn tool_count(site: WebMcpSite) -> u32 {
 
 /// Research WebView tool schemas shaped for Mesa's direct API provider tool loop.
 pub fn api_tool_defs(site: WebMcpSite) -> Vec<crate::provider::McpToolDef> {
-    tool_defs(site)
+    let tools = tool_defs(site);
+    tools
+        .as_array()
         .into_iter()
+        .flatten()
         .filter_map(|tool| {
             let name = tool.get("name").and_then(Value::as_str)?.to_owned();
             let description = tool
