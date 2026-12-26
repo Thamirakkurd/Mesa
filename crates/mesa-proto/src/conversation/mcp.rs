@@ -104,6 +104,15 @@ pub const PILOT_SERVER_ID: &str = "builtin-mesa-pilot";
 /// Stable id of the first-party Kling AI WebView bridge row.
 pub const KLING_SERVER_ID: &str = "builtin-mesa-kling";
 
+/// Stable id of the first-party Reddit WebView research bridge row.
+pub const REDDIT_SERVER_ID: &str = "builtin-mesa-reddit";
+
+/// Stable id of the first-party X (Twitter) WebView research bridge row.
+pub const X_SERVER_ID: &str = "builtin-mesa-x";
+
+/// Stable id of the first-party YouTube WebView research bridge row.
+pub const YOUTUBE_SERVER_ID: &str = "builtin-mesa-youtube";
+
 impl McpServerConfig {
     /// Whether this row is the first-party `mesa-pilot` server.
     pub fn is_pilot(&self) -> bool {
@@ -113,6 +122,26 @@ impl McpServerConfig {
     /// Whether this row is the first-party `mesa-kling` server.
     pub fn is_kling(&self) -> bool {
         self.id == KLING_SERVER_ID
+    }
+
+    /// Whether this row is the first-party `mesa-reddit` server.
+    pub fn is_reddit(&self) -> bool {
+        self.id == REDDIT_SERVER_ID
+    }
+
+    /// Whether this row is the first-party `mesa-x` server.
+    pub fn is_x(&self) -> bool {
+        self.id == X_SERVER_ID
+    }
+
+    /// Whether this row is the first-party `mesa-youtube` server.
+    pub fn is_youtube(&self) -> bool {
+        self.id == YOUTUBE_SERVER_ID
+    }
+
+    /// Whether this row is one of the WebView-backed research MCPs (`reddit`, `x`, `youtube`).
+    pub fn is_web_research(&self) -> bool {
+        self.is_reddit() || self.is_x() || self.is_youtube()
     }
 
     /// Number of entries backed by the AndroidKeyStore vault.
@@ -158,6 +187,42 @@ impl KlingStatus {
                 Some(credits) => format!("{credits} cr"),
                 None => "Signed in".to_owned(),
             }
+        } else {
+            "Not signed in".to_owned()
+        }
+    }
+}
+
+/// Non-secret session status of one isolated WebView research MCP (`reddit`, `x`, `youtube`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebAccountStatus {
+    /// Site key (`"reddit"` | `"x"` | `"youtube"`).
+    pub site: String,
+    /// Whether an authenticated user session was observed in the site's WebView.
+    pub signed_in: bool,
+    /// True when the site requested login or a human verification check.
+    pub needs_attention: bool,
+    /// Non-secret display handle (`u/user`, `@handle`, channel), when signed in.
+    pub account_label: String,
+    /// Short diagnostic status text for the MCP row.
+    pub detail: String,
+    /// Epoch ms of the most recent status update (`0` before first check).
+    pub updated_at_ms: u64,
+}
+
+impl WebAccountStatus {
+    /// Compact badge label for the MCP Servers sheet.
+    pub fn badge(&self) -> String {
+        if self.needs_attention {
+            "Needs sign-in".to_owned()
+        } else if self.signed_in {
+            if self.account_label.is_empty() {
+                "Signed in".to_owned()
+            } else {
+                self.account_label.clone()
+            }
+        } else if self.site == "youtube" {
+            "Guest ready".to_owned()
         } else {
             "Not signed in".to_owned()
         }

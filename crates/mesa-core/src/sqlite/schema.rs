@@ -1009,3 +1009,31 @@ INSERT OR IGNORE INTO mcp_servers(
   '["kling"]','','[]','[]',0,1,NULL,0
 );
 "#;
+
+/// Idempotent V27 migration: seed built-in Reddit, X and YouTube research MCP rows.
+///
+/// Each uses an isolated WebView profile managed from the MCP menu and stays
+/// disabled until toggled on by the user.
+pub const MIGRATION_V27: &str = r#"
+INSERT OR IGNORE INTO mcp_servers(
+  id,name,transport,command,args_json,url,env_json,headers_json,
+  enabled,builtin,project_id,updated_at_ms
+) VALUES(
+  'builtin-mesa-reddit','mesa-reddit','stdio','/usr/local/bin/mesa-pilot',
+  '["reddit"]','','[]','[]',0,1,NULL,0
+);
+INSERT OR IGNORE INTO mcp_servers(
+  id,name,transport,command,args_json,url,env_json,headers_json,
+  enabled,builtin,project_id,updated_at_ms
+) VALUES(
+  'builtin-mesa-x','mesa-x','stdio','/usr/local/bin/mesa-pilot',
+  '["x"]','','[]','[]',0,1,NULL,0
+);
+INSERT OR IGNORE INTO mcp_servers(
+  id,name,transport,command,args_json,url,env_json,headers_json,
+  enabled,builtin,project_id,updated_at_ms
+) VALUES(
+  'builtin-mesa-youtube','mesa-youtube','stdio','/usr/local/bin/mesa-pilot',
+  '["youtube"]','','[]','[]',0,1,NULL,0
+);
+"#;

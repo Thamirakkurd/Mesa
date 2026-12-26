@@ -19,7 +19,7 @@ use crate::conversation::{
     SectionedRunSummary, SectionedSettings, SentFiles, SessionSummary, ShizukuStatus, SkillDetail,
     SkillSummary, StorageReport, StreamDelta, StreamFinished, TableHandoff, TableRunSummary,
     TableSeatDelta, TableStart, TableSynthesis, TestApp, TestAppOp, ThinkingLevel,
-    TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageSummary,
+    TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageSummary, WebAccountStatus,
 };
 
 /// A frame sent from the WASM/WebView client to the daemon.
@@ -774,6 +774,18 @@ pub enum ClientBody {
     SignOutKling,
     /// Save the sanitized Phase-1 Kling route discovery trace into the workspace.
     ExportKlingTrace,
+    /// Open one isolated research WebView sheet (`"reddit"` | `"x"` | `"youtube"`).
+    OpenWebMcp {
+        site: String,
+    },
+    /// Refresh session state in one isolated research WebView (`"reddit"` | `"x"` | `"youtube"`).
+    RefreshWebMcp {
+        site: String,
+    },
+    /// Clear cookies and storage in one isolated research WebView (`"reddit"` | `"x"` | `"youtube"`).
+    SignOutWebMcp {
+        site: String,
+    },
 }
 
 /// Credit returned for a PTY stream after the client consumed `bytes`.
@@ -1005,6 +1017,8 @@ pub enum DaemonBody {
     MarkedFolder(FilesListing),
     /// Live status and consumer quota of the built-in Kling WebView session.
     KlingStatus(KlingStatus),
+    /// Live session status of one isolated research WebView (`reddit`, `x`, `youtube`).
+    WebAccountStatus(WebAccountStatus),
 }
 
 /// A targeted delta to the UI's `AppModel`, replacing a full `AppSnapshot`

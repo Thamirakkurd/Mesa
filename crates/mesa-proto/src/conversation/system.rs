@@ -6,7 +6,7 @@ use super::{
     AppearanceMode, AssistantSettings, AssistantStatus, CatalogSkill, ChatMessage, DevToolInfo,
     HarnessInfo, KlingStatus, LocalSpeed, LocalTuning, McpServerConfig, PermissionPrompt,
     ProjectSummary, ProviderInfo, RootfsProgress, SectionedRunSummary, SectionedSettings,
-    SessionSummary, SkillSummary, TableRunSummary,
+    SessionSummary, SkillSummary, TableRunSummary, WebAccountStatus,
 };
 use crate::frames::ProcHealth;
 
@@ -398,6 +398,9 @@ pub struct AppSnapshot {
     /// Non-secret status of the built-in Kling WebView session and quota.
     #[serde(default)]
     pub kling: KlingStatus,
+    /// Non-secret statuses for built-in research WebView MCPs (`reddit`, `x`, `youtube`).
+    #[serde(default)]
+    pub web_accounts: Vec<WebAccountStatus>,
 }
 
 impl Default for AppSnapshot {
@@ -443,6 +446,7 @@ impl Default for AppSnapshot {
             assistant: AssistantStatus::default(),
             assistant_settings: AssistantSettings::default(),
             kling: KlingStatus::default(),
+            web_accounts: Vec::new(),
         }
     }
 }

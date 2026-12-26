@@ -84,6 +84,7 @@ impl Session {
             assistant: self.assistant_status(),
             assistant_settings: self.assistant.settings.clone(),
             kling: self.shared.kling().status(),
+            web_accounts: self.shared.web_mcp().all_statuses(),
         };
         self.emit(DaemonBody::AppSnapshot(snapshot)).await;
         // A freshly attached WebView starts with empty composer state: replay
@@ -333,6 +334,11 @@ impl Session {
             | ClientBody::SignOutKling
             | ClientBody::ExportKlingTrace) => {
                 self.on_kling_command(command).await;
+            }
+            command @ (ClientBody::OpenWebMcp { .. }
+            | ClientBody::RefreshWebMcp { .. }
+            | ClientBody::SignOutWebMcp { .. }) => {
+                self.on_web_mcp_command(command).await;
             }
             command @ (ClientBody::InstallCatalogSkill { .. }
             | ClientBody::CreateCustomSkill { .. }

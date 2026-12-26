@@ -12,7 +12,8 @@ use super::{AuxEvent, Session};
 use crate::conv_writer::ConvCmd;
 use crate::mcp::{
     probe::{self, ProbeRequest},
-    sync, KLING_SERVER_ID, PILOT_DISABLED_META_KEY, PILOT_SERVER_ID,
+    sync, KLING_SERVER_ID, PILOT_DISABLED_META_KEY, PILOT_SERVER_ID, REDDIT_SERVER_ID, X_SERVER_ID,
+    YOUTUBE_SERVER_ID,
 };
 use crate::shared::Shared;
 
@@ -90,7 +91,7 @@ impl Session {
         let Some(server) = find_server(&data, &id) else {
             return;
         };
-        if server.builtin || server.is_pilot() || server.is_kling() {
+        if server.builtin || server.is_pilot() || server.is_kling() || server.is_web_research() {
             self.emit_notice(
                 "mcp",
                 false,
@@ -139,6 +140,11 @@ impl Session {
         };
         if server.is_kling() {
             let result = self.shared.kling().probe(&server);
+            let _ = self.aux_tx.send(AuxEvent::McpTestResult(result));
+            return;
+        }
+        if server.is_web_research() {
+            let result = self.shared.web_mcp().probe(&server);
             let _ = self.aux_tx.send(AuxEvent::McpTestResult(result));
             return;
         }
@@ -333,6 +339,70 @@ impl Session {
         }
     }
 
+    /// Handle Reddit, X and YouTube WebView sheet commands from the MCP menu.
+    pub(super) async fn on_web_mcp_command(&mut self, body: ClientBody) {
+        match body {
+            ClientBody::OpenWebMcp { site } => {
+                let Some(parsed) = crate::web_mcp::WebMcpSite::parse(&site) else {
+                    return;
+                };
+                let payload = format!("{}\topen", parsed.key());
+                if let Err(err) = self.shared.transport.host_request("web_mcp", &payload) {
+                    let msg = format!("Could not open {}: {err}", parsed.label());
+                    self.emit_notice("mcp", false, msg).await;
+                }
+            }
+            ClientBody::RefreshWebMcp { site } => {
+                let Some(parsed) = crate::web_mcp::WebMcpSite::parse(&site) else {
+                    return;
+                };
+                let payload = format!("{}\trefresh", parsed.key());
+                if let Err(err) = self.shared.transport.host_request("web_mcp", &payload) {
+                    let msg = format!("Could not refresh {}: {err}", parsed.label());
+                    self.emit_notice("mcp", false, msg).await;
+                } else {
+                    let msg = format!("Refreshing {} status…", parsed.label());
+                    self.emit_notice("mcp", true, msg).await;
+                }
+            }
+            ClientBody::SignOutWebMcp { site } => {
+                let Some(parsed) = crate::web_mcp::WebMcpSite::parse(&site) else {
+                    return;
+                };
+                let payload = format!("{}\tsign_out", parsed.key());
+                let _ = self.shared.transport.host_request("web_mcp", &payload);
+                if let Some(status) = self.shared.web_mcp().clear_session(parsed.key()) {
+                    self.emit(DaemonBody::WebAccountStatus(status)).await;
+                }
+                let msg = format!("Signed out of {}", parsed.label());
+                self.emit_notice("mcp", true, msg).await;
+            }
+            _ => {}
+        }
+    }
+
+    /// Fold one non-secret Reddit/X/YouTube WebView event into daemon state and UI.
+    pub(super) async fn on_web_mcp_event(&mut self, site: String, kind: String, payload: String) {
+        match kind.as_str() {
+            "status" => {
+                if let Some(status) = self.shared.web_mcp().apply_status_json(&site, &payload) {
+                    self.emit(DaemonBody::WebAccountStatus(status)).await;
+                }
+            }
+            "notice" => {
+                if !payload.trim().is_empty() {
+                    self.emit_notice("mcp", true, payload).await;
+                }
+            }
+            "error" => {
+                if !payload.trim().is_empty() {
+                    self.emit_notice("mcp", false, payload).await;
+                }
+            }
+            other => log::debug!("ignoring unknown web_mcp event kind: {other}"),
+        }
+    }
+
     /// Active project folder for `.mesa/kling/routes-trace.json`, falling back to workspace root.
     async fn kling_trace_root(&self) -> std::path::PathBuf {
         let workspace = self.shared.workspace_root();
@@ -373,7 +443,11 @@ fn find_server<'a>(data: &'a AppData, id: &str) -> Option<&'a McpServerConfig> {
 /// Validate and normalize one save request before it reaches SQLite.
 fn prepare_server(mut server: McpServerConfig, data: &AppData) -> Result<McpServerConfig, String> {
     let id = server.id.trim().to_owned();
-    if server.builtin || id == PILOT_SERVER_ID || id == KLING_SERVER_ID {
+    let is_builtin_id = matches!(
+        id.as_str(),
+        PILOT_SERVER_ID | KLING_SERVER_ID | REDDIT_SERVER_ID | X_SERVER_ID | YOUTUBE_SERVER_ID
+    );
+    if server.builtin || is_builtin_id {
         return Err("Built-in MCP server rows are managed by their toggles.".to_owned());
     }
     let name: String = server.name.trim().chars().take(MAX_NAME_CHARS).collect();

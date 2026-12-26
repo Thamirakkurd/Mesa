@@ -51,6 +51,7 @@ pub mod ubuntu;
 pub mod update;
 pub mod util;
 pub mod voice_server;
+pub mod web_mcp;
 pub mod writer;
 
 #[cfg(target_os = "android")]

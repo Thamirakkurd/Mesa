@@ -32,6 +32,7 @@ use crate::kling::{mcp as kling_mcp, KlingService};
 use crate::own_tasks::mcp::{ARGUMENT, CHAT_ENV};
 use crate::own_tasks::{DeskPort, Place};
 use crate::programs::ProgramsPort;
+use crate::web_mcp::{mcp as web_mcp_proto, WebMcpService, WebMcpSite};
 
 /// JSON key of the mandatory bridge authentication line.
 const BRIDGE_AUTH_KEY: &str = "mesa_bridge_auth";
@@ -41,6 +42,8 @@ const LAUNCH_ACK_KEY: &str = "mesa_launch_ack";
 const TASKS_KEY: &str = "mesa_tasks_of";
 /// JSON key selecting the built-in `mesa-kling` MCP server.
 const KLING_KEY: &str = "mesa_kling";
+/// JSON key selecting one of the built-in research WebView MCPs (`reddit` | `x` | `youtube`).
+const WEB_MCP_KEY: &str = "mesa_web_mcp";
 /// JSON key of a call of `mesa-run`, and of the process that it comes from.
 const RUN_KEY: &str = "mesa_run";
 const FROM_KEY: &str = "from";
@@ -106,6 +109,8 @@ enum BridgeAuth {
     Tasks(String),
     /// Bridge token, for the built-in Kling AI consumer MCP server.
     Kling,
+    /// Bridge token, for one built-in research WebView MCP (`reddit` | `x` | `youtube`).
+    WebMcp(WebMcpSite),
     /// Bridge token, to run a program of the Linux beside Ubuntu.
     Run { call: String, from: u32 },
 }
@@ -140,6 +145,9 @@ fn parse_bridge_auth(line: &str, expected: &str) -> Option<BridgeAuth> {
     if object.get(KLING_KEY).and_then(serde_json::Value::as_bool) == Some(true) {
         return Some(BridgeAuth::Kling);
     }
+    if let Some(site_key) = object.get(WEB_MCP_KEY).and_then(serde_json::Value::as_str) {
+        return WebMcpSite::parse(site_key).map(BridgeAuth::WebMcp);
+    }
     if let Some(call) = object.get(RUN_KEY) {
         let from = object.get(FROM_KEY)?.as_u64()?;
         return Some(BridgeAuth::Run {
@@ -161,7 +169,7 @@ pub async fn start_pilot_bridge(
     desk: DeskPort,
     programs: Option<ProgramsPort>,
 ) -> Result<u16, String> {
-    start_pilot_bridge_with_kling(pilot, desk, programs, None).await
+    start_pilot_bridge_full(pilot, desk, programs, None, None).await
 }
 
 /// Bind the loopback MCP listener with optional built-in Kling MCP support.
@@ -170,6 +178,17 @@ pub async fn start_pilot_bridge_with_kling(
     desk: DeskPort,
     programs: Option<ProgramsPort>,
     kling: Option<Arc<KlingService>>,
+) -> Result<u16, String> {
+    start_pilot_bridge_full(pilot, desk, programs, kling, None).await
+}
+
+/// Bind the loopback MCP listener with optional built-in Kling and WebView research MCPs.
+pub async fn start_pilot_bridge_full(
+    pilot: Arc<PilotService>,
+    desk: DeskPort,
+    programs: Option<ProgramsPort>,
+    kling: Option<Arc<KlingService>>,
+    web_mcp: Option<Arc<WebMcpService>>,
 ) -> Result<u16, String> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
@@ -194,9 +213,12 @@ pub async fn start_pilot_bridge_with_kling(
                     let (expected, desk) = (token.clone(), desk.clone());
                     let programs = programs.clone();
                     let kling = kling.clone();
+                    let web_mcp = web_mcp.clone();
                     tokio::spawn(async move {
-                        serve_connection(stream, server, service, desk, programs, kling, expected)
-                            .await;
+                        serve_connection(
+                            stream, server, service, desk, programs, kling, web_mcp, expected,
+                        )
+                        .await;
                     });
                 }
                 Err(err) => {
@@ -214,12 +236,14 @@ enum BridgeRoute {
     Pilot,
     Tasks(crate::own_tasks::DeskLink),
     Kling(Arc<KlingService>),
+    WebMcp(WebMcpSite, Arc<WebMcpService>),
 }
 
 /// Serve one guest connection until it closes or goes idle.
 ///
 /// The first line must authenticate (see [`parse_bridge_auth`]); anything else
 /// closes the socket before a single byte is answered.
+#[allow(clippy::too_many_arguments)]
 async fn serve_connection(
     stream: TcpStream,
     server: Arc<PilotServer>,
@@ -227,6 +251,7 @@ async fn serve_connection(
     desk: DeskPort,
     programs: Option<ProgramsPort>,
     kling: Option<Arc<KlingService>>,
+    web_mcp: Option<Arc<WebMcpService>>,
     expected: String,
 ) {
     let (read_half, mut write_half) = stream.into_split();
@@ -271,6 +296,13 @@ async fn serve_connection(
                 return;
             }
         },
+        BridgeAuth::WebMcp(site) => match web_mcp {
+            Some(web_mcp) => BridgeRoute::WebMcp(site, web_mcp),
+            None => {
+                let _ = write_half.shutdown().await;
+                return;
+            }
+        },
         BridgeAuth::Authenticated => BridgeRoute::Pilot,
         BridgeAuth::Run { call, from } => {
             if let Some(programs) = programs {
@@ -283,7 +315,9 @@ async fn serve_connection(
     };
     // A model may think for long before it wants to wake up again.
     let idle = match route {
-        BridgeRoute::Tasks(_) | BridgeRoute::Kling(_) => TASKS_IDLE_TIMEOUT,
+        BridgeRoute::Tasks(_) | BridgeRoute::Kling(_) | BridgeRoute::WebMcp(..) => {
+            TASKS_IDLE_TIMEOUT
+        }
         BridgeRoute::Pilot => IDLE_TIMEOUT,
     };
     loop {
@@ -306,6 +340,9 @@ async fn serve_connection(
         let response = match &route {
             BridgeRoute::Tasks(desk) => crate::own_tasks::mcp::handle_line(line.trim(), desk).await,
             BridgeRoute::Kling(kling) => kling_mcp::handle_line(line.trim(), kling),
+            BridgeRoute::WebMcp(site, svc) => {
+                web_mcp_proto::handle_line(line.trim(), *site, svc).await
+            }
             BridgeRoute::Pilot => server.handle_line(line.trim()).await,
         };
         let Some(response) = response else {
@@ -345,6 +382,9 @@ pub fn guest_bridge_script(port: u16, token: &str) -> String {
          elif [ \"${{1:-}}\" = {kling_arg} ]; then\n\
          printf '{{\"{BRIDGE_AUTH_KEY}\":\"%s\",\"{KLING_KEY}\":true}}\\n' \
          \"$MESA_BRIDGE_TOKEN\" >&3\n\
+         elif [ \"${{1:-}}\" = reddit ] || [ \"${{1:-}}\" = x ] || [ \"${{1:-}}\" = youtube ]; then\n\
+         printf '{{\"{BRIDGE_AUTH_KEY}\":\"%s\",\"{WEB_MCP_KEY}\":\"%s\"}}\\n' \
+         \"$MESA_BRIDGE_TOKEN\" \"$1\" >&3\n\
          elif [ -n \"${{MESA_PILOT_LAUNCH:-}}\" ]; then\n\
          printf '{{\"{BRIDGE_AUTH_KEY}\":\"%s\",\"{LAUNCH_ACK_KEY}\":\"%s\"}}\\n' \
          \"$MESA_BRIDGE_TOKEN\" \"$MESA_PILOT_LAUNCH\" >&3\n\
@@ -505,6 +545,13 @@ mod tests {
                 token
             ),
             Some(BridgeAuth::Kling)
+        );
+        assert_eq!(
+            parse_bridge_auth(
+                r#"{"mesa_bridge_auth":"deadbeef","mesa_web_mcp":"reddit"}"#,
+                token
+            ),
+            Some(BridgeAuth::WebMcp(WebMcpSite::Reddit))
         );
         // Missing, empty, wrong, truncated and over-long tokens are refused.
         for line in [

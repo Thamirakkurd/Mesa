@@ -18,7 +18,7 @@ use mesa_proto::{
     SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StorageReport,
     StreamDelta, StreamFinished, TableRunStatus, TableRunSummary, TableSeatDelta, TableSeatRef,
     TableStart, TableSynthesis, TestApp, ThinkingLevel, ThinkingStep, ToolCallDelta,
-    TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageBucket, UsageSummary,
+    TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageBucket, UsageSummary, WebAccountStatus,
 };
 
 use crate::bridge;
@@ -296,6 +296,8 @@ pub struct AppModel {
     pub shizuku: ShizukuStatus,
     /// Non-secret status and consumer quota of the built-in Kling WebView.
     pub kling: KlingStatus,
+    /// Non-secret statuses for built-in Reddit, X and YouTube WebViews, keyed by site.
+    pub web_accounts: HashMap<String, WebAccountStatus>,
     /// Assistant (Skydive) status, settings, transcript and pending confirm.
     pub assistant: assistant::AssistantUiState,
     /// Whether a `mesa-pilot` MCP tool call is running right now.
@@ -578,6 +580,11 @@ impl AppModel {
         }
         self.shizuku = snapshot.shizuku;
         self.kling = snapshot.kling;
+        self.web_accounts = snapshot
+            .web_accounts
+            .into_iter()
+            .map(|status| (status.site.clone(), status))
+            .collect();
         self.pilot_active = snapshot.pilot_active;
         self.pilot_overlay = snapshot.pilot_overlay;
         self.is_dev_flavor = snapshot.is_dev_flavor;

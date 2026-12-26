@@ -160,6 +160,12 @@ pub enum SessionCmd {
         kind: String,
         payload: String,
     },
+    /// Non-secret research WebView callback (`reddit` | `x` | `youtube`).
+    WebMcpEvent {
+        site: String,
+        kind: String,
+        payload: String,
+    },
     Shutdown,
 }
 
@@ -1173,6 +1179,13 @@ impl Session {
                     }
                     Some(SessionCmd::KlingEvent { kind, payload }) => {
                         self.on_kling_event(kind, payload).await;
+                    }
+                    Some(SessionCmd::WebMcpEvent {
+                        site,
+                        kind,
+                        payload,
+                    }) => {
+                        self.on_web_mcp_event(site, kind, payload).await;
                     }
                     Some(SessionCmd::Shutdown) | None => {
                         self.stop_assistant().await;

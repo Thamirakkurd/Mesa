@@ -600,6 +600,65 @@ pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeKlingEvent(
     }
 }
 
+/// Forward one non-secret Reddit/X/YouTube WebView event (`status` | `notice` | `error`).
+#[no_mangle]
+pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeWebMcpEvent(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    site: JString<'_>,
+    kind: JString<'_>,
+    payload: JString<'_>,
+) {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let site = text(&mut env, &site)?;
+        let kind = text(&mut env, &kind)?;
+        let payload = text(&mut env, &payload)?;
+        if let Some(daemon) = global::current() {
+            daemon.web_mcp_event(&site, &kind, &payload);
+        }
+        Ok::<(), jni::errors::Error>(())
+    }));
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+            clear_exc(&mut env);
+            log::error!("nativeWebMcpEvent failed: {err}");
+        }
+        Err(_) => log::error!("nativeWebMcpEvent panicked"),
+    }
+}
+
+/// Complete one pending Reddit/X/YouTube WebView RPC call.
+#[no_mangle]
+pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeWebMcpRpcResult(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    req_id: JString<'_>,
+    ok: jboolean,
+    payload: JString<'_>,
+) -> jboolean {
+    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let req_id = text(&mut env, &req_id)?;
+        let payload = text(&mut env, &payload)?;
+        let delivered = global::current()
+            .is_some_and(|daemon| daemon.web_mcp_rpc_result(&req_id, ok != JNI_FALSE, payload));
+        Ok::<bool, jni::errors::Error>(delivered)
+    }));
+    match result {
+        Ok(Ok(true)) => JNI_TRUE,
+        Ok(Ok(false)) => JNI_FALSE,
+        Ok(Err(err)) => {
+            clear_exc(&mut env);
+            log::error!("nativeWebMcpRpcResult failed: {err}");
+            JNI_FALSE
+        }
+        Err(_) => {
+            log::error!("nativeWebMcpRpcResult panicked");
+            JNI_FALSE
+        }
+    }
+}
+
 /// Something happened with the app or website in Draft UI. `picture` is a JPEG, or empty.
 #[no_mangle]
 pub extern "system" fn Java_com_thamir_mesa_MesaNative_nativeLiveNews(

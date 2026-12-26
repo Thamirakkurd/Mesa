@@ -54,7 +54,7 @@ pub(crate) fn free_tools(server: &str) -> Option<&'static [&'static str]> {
         PILOT_SERVER => Some(CLAUDE_PILOT_READONLY_TOOLS),
         crate::own_tasks::mcp::SERVER => Some(&CLAUDE_TASK_TOOLS),
         crate::kling::mcp::SERVER => Some(crate::kling::mcp::FREE_TOOLS),
-        _ => None,
+        other => crate::web_mcp::mcp::free_tools(other),
     }
 }
 
@@ -63,6 +63,9 @@ fn claude_pilot_rules() -> Vec<String> {
         PILOT_SERVER,
         crate::own_tasks::mcp::SERVER,
         crate::kling::mcp::SERVER,
+        crate::web_mcp::mcp::REDDIT_SERVER,
+        crate::web_mcp::mcp::X_SERVER,
+        crate::web_mcp::mcp::YOUTUBE_SERVER,
     ]
     .into_iter();
     let rules = servers.flat_map(|server| {

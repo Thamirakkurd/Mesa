@@ -64,6 +64,7 @@ class MainActivity : ComponentActivity() {
     private var pendingExportPath: String? = null
     private var pendingPickId: String? = null
     private var klingSheet: KlingSheet? = null
+    private var webMcpSheet: WebMcpSheet? = null
     private lateinit var pickKlingFile: ActivityResultLauncher<Intent>
     private var pendingKlingFileCallback: ValueCallback<Array<Uri>>? = null
 
@@ -244,6 +245,9 @@ class MainActivity : ComponentActivity() {
                 "live" -> runOnUiThread { root.follow(payload) }
                 // Isolated Kling AI consumer WebView sheet (MCP menu).
                 "kling" -> runOnUiThread { ensureKlingSheet().handle(payload) }
+                // Isolated Reddit, X and YouTube research WebView sheets & RPCs.
+                "web_mcp" -> runOnUiThread { ensureWebMcpSheet().handleCommand(payload) }
+                "web_mcp_rpc" -> runOnUiThread { ensureWebMcpSheet().handleRpc(payload) }
                 // The assistant overlays are driven by MesaService, not here:
                 // they must keep working when no Activity is attached, and
                 // applying them twice would duplicate every draw line.
@@ -327,6 +331,7 @@ class MainActivity : ComponentActivity() {
     private fun routeBack() {
         if (isFinishing || isDestroyed) return
         if (klingSheet?.handleBack() == true) return
+        if (webMcpSheet?.handleBack() == true) return
         val view = webView
         if (view == null) {
             defaultBack()
@@ -366,9 +371,13 @@ class MainActivity : ComponentActivity() {
     private val onLook = {
         root.setBackgroundColor(MesaLook.palette(this).bg)
         klingSheet?.applyLook()
+        webMcpSheet?.applyLook()
         applyBars()
         tellWallpaper()
     }
+
+    private fun ensureWebMcpSheet(): WebMcpSheet =
+        webMcpSheet ?: WebMcpSheet(this).also { webMcpSheet = it }
 
     private fun ensureKlingSheet(): KlingSheet =
         klingSheet ?: KlingSheet(this) { intent, callback ->
@@ -1041,6 +1050,8 @@ class MainActivity : ComponentActivity() {
         pendingKlingFileCallback = null
         klingSheet?.destroy()
         klingSheet = null
+        webMcpSheet?.destroy()
+        webMcpSheet = null
         root.close()
         webView?.destroy()
         webView = null

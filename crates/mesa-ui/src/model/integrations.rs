@@ -33,6 +33,11 @@ impl AppModel {
         self.kling = status;
     }
 
+    /// Apply one live `WebAccountStatus` frame for Reddit, X or YouTube.
+    pub fn apply_web_account(&mut self, status: WebAccountStatus) {
+        self.web_accounts.insert(status.site.clone(), status);
+    }
+
     /// Show the inspected `SKILL.md` body in the Skills Hub.
     pub fn apply_skill_detail(&mut self, detail: SkillDetail) {
         self.skill_detail = Some(detail);

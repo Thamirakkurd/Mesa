@@ -38,6 +38,8 @@ pub struct Shared {
     pilot: Arc<crate::pilot::PilotService>,
     /// Built-in Kling AI consumer session state and sanitized route trace.
     kling: Arc<crate::kling::KlingService>,
+    /// Built-in Reddit, X and YouTube WebView research MCP router.
+    web_mcp: Arc<crate::web_mcp::WebMcpService>,
     /// Loopback port of the daemon's MCP bridge; 0 until it is bound.
     pilot_port: AtomicU16,
     /// The way to the triggers and tasks of models, and what comes out at its end.
@@ -82,6 +84,7 @@ impl Shared {
     ) -> Self {
         let (desk, desk_asks) = DeskPort::new();
         let (needs, needed) = tokio::sync::mpsc::unbounded_channel();
+        let web_mcp = Arc::new(crate::web_mcp::WebMcpService::new(Arc::clone(&transport)));
         Self {
             epoch: AtomicU64::new(0),
             seq: AtomicU64::new(0),
@@ -96,6 +99,7 @@ impl Shared {
             app_id: Mutex::new(app_id),
             pilot,
             kling: Arc::new(crate::kling::KlingService::new()),
+            web_mcp,
             pilot_port: AtomicU16::new(0),
             desk,
             desk_asks: Mutex::new(Some(desk_asks)),
@@ -160,6 +164,11 @@ impl Shared {
     /// Shared handle to the built-in Kling AI consumer bridge state.
     pub fn kling(&self) -> Arc<crate::kling::KlingService> {
         Arc::clone(&self.kling)
+    }
+
+    /// Shared handle to the built-in Reddit, X and YouTube research MCP router.
+    pub fn web_mcp(&self) -> Arc<crate::web_mcp::WebMcpService> {
+        Arc::clone(&self.web_mcp)
     }
 
     /// Epoch stamped onto frames produced right now.

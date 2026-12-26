@@ -8,7 +8,9 @@
 pub mod probe;
 pub mod sync;
 
-pub use mesa_proto::{KLING_SERVER_ID, PILOT_SERVER_ID};
+pub use mesa_proto::{
+    KLING_SERVER_ID, PILOT_SERVER_ID, REDDIT_SERVER_ID, X_SERVER_ID, YOUTUBE_SERVER_ID,
+};
 
 /// `app_meta` flag recording that the user explicitly disabled `mesa-pilot`,
 /// which suppresses the automatic enable when Shizuku connects.

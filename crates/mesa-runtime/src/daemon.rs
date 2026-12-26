@@ -126,11 +126,12 @@ impl MesaDaemon {
         // Bind the loopback MCP bridge before the actor starts so an early
         // `agy`/`claude` MCP handshake cannot race the daemon boot.
         let pilot_port = runtime
-            .block_on(crate::pilot::bridge::start_pilot_bridge_with_kling(
+            .block_on(crate::pilot::bridge::start_pilot_bridge_full(
                 shared.pilot(),
                 shared.desk().clone(),
                 Some(shared.programs_port()),
                 Some(shared.kling()),
+                Some(shared.web_mcp()),
             ))
             .unwrap_or_else(|err| {
                 log::error!("mesa-pilot bridge did not start: {err}");
@@ -348,6 +349,21 @@ impl MesaDaemon {
             kind: kind.to_owned(),
             payload: payload.to_owned(),
         });
+    }
+
+    /// Forward one non-secret research WebView callback (`status` | `notice` |
+    /// `error`) from Android `WebMcpSheet` to the actor.
+    pub fn web_mcp_event(&self, site: &str, kind: &str, payload: &str) {
+        let _ = self.cmd_tx.send(SessionCmd::WebMcpEvent {
+            site: site.to_owned(),
+            kind: kind.to_owned(),
+            payload: payload.to_owned(),
+        });
+    }
+
+    /// Complete one in-flight Reddit/X/YouTube WebView RPC directly on the shared router.
+    pub fn web_mcp_rpc_result(&self, req_id: &str, ok: bool, payload: String) -> bool {
+        self.shared.web_mcp().complete_rpc(req_id, ok, payload)
     }
 
     /// Forward a SAF-picked file's staged app-private path to the actor.

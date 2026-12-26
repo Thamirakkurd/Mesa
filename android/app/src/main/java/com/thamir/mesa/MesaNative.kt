@@ -108,6 +108,18 @@ object MesaNative {
     external fun nativeKlingEvent(kind: String, payload: String)
 
     /**
+     * Forward one non-secret Reddit/X/YouTube WebView event (`status` | `notice` | `error`).
+     */
+    @JvmStatic
+    external fun nativeWebMcpEvent(site: String, kind: String, payload: String)
+
+    /**
+     * Complete one pending Reddit/X/YouTube WebView RPC request.
+     */
+    @JvmStatic
+    external fun nativeWebMcpRpcResult(reqId: String, ok: Boolean, payload: String): Boolean
+
+    /**
      * Stream one microphone chunk (16 kHz PCM16 mono) to the assistant. By then the speaker has
      * played [spokenMs] of the assistant's voice, which the microphone may hear too.
      * Returns false when the assistant is not running, so the shim can stop

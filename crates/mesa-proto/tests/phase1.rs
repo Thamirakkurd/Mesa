@@ -288,6 +288,7 @@ fn sample_snapshot() -> AppSnapshot {
         pending_permissions: Vec::new(),
         usage_footer: true,
         kling: mesa_proto::KlingStatus::default(),
+        web_accounts: Vec::new(),
     }
 }
 
@@ -1346,6 +1347,23 @@ fn mcp_transport_and_secret_slots_round_trip() {
     roundtrip_client(ClientBody::RefreshKling);
     roundtrip_client(ClientBody::SignOutKling);
     roundtrip_client(ClientBody::ExportKlingTrace);
+    roundtrip_client(ClientBody::OpenWebMcp {
+        site: "reddit".to_owned(),
+    });
+    roundtrip_client(ClientBody::RefreshWebMcp {
+        site: "x".to_owned(),
+    });
+    roundtrip_client(ClientBody::SignOutWebMcp {
+        site: "youtube".to_owned(),
+    });
+    roundtrip_daemon(DaemonBody::WebAccountStatus(mesa_proto::WebAccountStatus {
+        site: "reddit".to_owned(),
+        signed_in: true,
+        needs_attention: false,
+        account_label: "u/tester".to_owned(),
+        detail: "Signed in".to_owned(),
+        updated_at_ms: 1_700_000_000_000,
+    }));
     roundtrip_daemon(DaemonBody::KlingStatus(mesa_proto::KlingStatus {
         signed_in: true,
         needs_attention: false,
@@ -1388,6 +1406,15 @@ fn mcp_transport_and_secret_slots_round_trip() {
     };
     assert!(kling.is_kling());
     assert!(!kling.is_pilot());
+    let reddit = McpServerConfig {
+        id: mesa_proto::REDDIT_SERVER_ID.to_owned(),
+        name: "mesa-reddit".to_owned(),
+        builtin: true,
+        ..McpServerConfig::default()
+    };
+    assert!(reddit.is_reddit());
+    assert!(reddit.is_web_research());
+    assert!(!reddit.is_pilot());
 }
 
 #[test]

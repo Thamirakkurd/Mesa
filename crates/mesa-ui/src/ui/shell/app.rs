@@ -544,6 +544,7 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
         DaemonBody::PilotSelfTest(report) => stores.app.write().apply_pilot_selftest(report),
         DaemonBody::McpTestResult(result) => stores.app.write().apply_mcp_test(result),
         DaemonBody::KlingStatus(status) => stores.app.write().apply_kling_status(status),
+        DaemonBody::WebAccountStatus(status) => stores.app.write().apply_web_account(status),
         DaemonBody::SkillDetail(detail) => stores.app.write().apply_skill_detail(detail),
         DaemonBody::DevToolsUpdated(tools) => stores.app.write().apply_dev_tools(tools),
         DaemonBody::BackupList(files) => stores.app.write().apply_backup_list(files),
