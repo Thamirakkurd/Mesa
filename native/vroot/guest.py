@@ -34,6 +34,7 @@ def listing(folder, names):
     for one in os.scandir(folder):
         if not one.is_dir(follow_symlinks=False):
             assert one.is_file(follow_symlinks=False), f"{one.path} is listed as no file"
+            assert one.inode() == os.lstat(one.path).st_ino, f"{one.path} lists the wrong inode"
 
 
 def git(*args, folder=f"{W}/p/repo"):
@@ -220,10 +221,11 @@ def archives():
     """Ubuntu tar and dpkg-deb open the parent of each archive member beneath -C."""
     base = f"{W}/archive"
     put(f"{base}/src/a/b/file", "nested")
+    os.link(f"{base}/src/a/b/file", f"{base}/src/a/twin")
     os.makedirs(f"{base}/out")
     subprocess.run(["tar", "-cf", "test.tar", "-C", "src", "."], cwd=base, check=True)
     subprocess.run(["tar", "-xf", "test.tar", "-C", "out"], cwd=base, check=True)
-    assert get(f"{base}/out/a/b/file") == "nested"
+    same([f"{base}/out/a/b/file", f"{base}/out/a/twin"], "nested", 2)
     shutil.rmtree(base)
 
 
