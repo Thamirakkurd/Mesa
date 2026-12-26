@@ -301,7 +301,9 @@ mod tests {
             &vroot,
             r#"#!/bin/sh
 set -e
-cd "$(dirname "$0")/workspace/project"
+HOME=$(dirname "$0")
+export HOME XDG_CONFIG_HOME="$HOME/.config"
+cd "$HOME/workspace/project"
 while [ "$#" -gt 0 ] && [ "$1" != /bin/bash ]; do shift; done
 [ "$1" = /bin/bash ]
 exec "$@"
