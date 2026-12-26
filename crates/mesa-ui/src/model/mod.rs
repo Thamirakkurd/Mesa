@@ -11,15 +11,14 @@ use mesa_proto::{
     Assets, AttachmentSummary, BackupFile, CatalogSkill, ChatMessage, CiStatus, ClientBody,
     DevToolInfo, DraftCode, DraftLive, FileContent, FilesListing, GitHubDeviceFlow, GitHubRepo,
     GitResult, GroupedHarnessModel, HarnessId, HarnessInfo, HarnessLog, KlingStatus, LivePage,
-    LocalLlmStatus,
-    McpServerConfig, McpTestResult, MessagePage, MessageStatus, MessageUsage, NoDraft, Notice,
-    OwnTasks, PermissionDecision, PermissionPrompt, PilotSelfTestReport, PilotStatus, PlanLimit,
-    Programs, ProjectSummary, ProviderInfo, QueuedItemSummary, QuotaSettings, ResourceStatus,
-    RestoreReport, RootfsProgress, SearchHit, SectionedRunSummary, SectionedSettings,
-    SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StorageReport, StreamDelta,
-    StreamFinished, TableRunStatus, TableRunSummary, TableSeatDelta, TableSeatRef, TableStart,
-    TableSynthesis, TestApp, ThinkingLevel, ThinkingStep, ToolCallDelta, TurnCheckpointSummary,
-    TurnDiff, UpdateStatus, UsageBucket, UsageSummary,
+    LocalLlmStatus, McpServerConfig, McpTestResult, MessagePage, MessageStatus, MessageUsage,
+    NoDraft, Notice, OwnTasks, PermissionDecision, PermissionPrompt, PilotSelfTestReport,
+    PilotStatus, PlanLimit, Programs, ProjectSummary, ProviderInfo, QueuedItemSummary,
+    QuotaSettings, ResourceStatus, RestoreReport, RootfsProgress, SearchHit, SectionedRunSummary,
+    SectionedSettings, SessionSummary, ShizukuStatus, SkillDetail, SkillSummary, StorageReport,
+    StreamDelta, StreamFinished, TableRunStatus, TableRunSummary, TableSeatDelta, TableSeatRef,
+    TableStart, TableSynthesis, TestApp, ThinkingLevel, ThinkingStep, ToolCallDelta,
+    TurnCheckpointSummary, TurnDiff, UpdateStatus, UsageBucket, UsageSummary,
 };
 
 use crate::bridge;

@@ -265,13 +265,11 @@ impl KlingService {
         let body = serde_json::to_string_pretty(&export)
             .map_err(|err| format!("failed to serialize Kling trace: {err}"))?;
         let dir = root_dir.join(".mesa").join("kling");
-        fs::create_dir_all(&dir)
-            .map_err(|err| format!("cannot create {}: {err}", dir.display()))?;
+        fs::create_dir_all(&dir).map_err(|err| format!("mkdir {}: {err}", dir.display()))?;
         let path = dir.join("routes-trace.json");
         let tmp = dir.join(".routes-trace.json.tmp");
-        fs::write(&tmp, body).map_err(|err| format!("cannot write {}: {err}", tmp.display()))?;
-        fs::rename(&tmp, &path)
-            .map_err(|err| format!("cannot publish {}: {err}", path.display()))?;
+        fs::write(&tmp, body).map_err(|err| format!("write {}: {err}", tmp.display()))?;
+        fs::rename(&tmp, &path).map_err(|err| format!("publish {}: {err}", path.display()))?;
         Ok(path)
     }
 
