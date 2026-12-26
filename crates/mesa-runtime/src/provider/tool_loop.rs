@@ -24,12 +24,23 @@ use tokio_util::sync::CancellationToken;
 
 use super::quota::head_tail_truncate;
 use super::tools::{
-    execute_builtin, is_acting, is_builtin_tool, is_mutating_pilot_tool, run_command_async,
+    execute_builtin, is_acting, is_builtin_tool, is_mutating_mcp_tool, run_command_async,
     ParsedToolCall, ToolResultData, ToolSet, ToolWorkspace,
 };
+use crate::kling::KlingService;
 use crate::own_tasks::is_tool;
 use crate::pilot::mcp::PilotServer;
 use crate::pilot::{PilotOwner, PilotService};
+use crate::web_mcp::{WebMcpService, WebMcpSite};
+
+/// Optional in-process MCP services available to the direct API tool loop.
+#[derive(Clone, Default)]
+pub struct ApiMcpServices {
+    pub pilot: Option<Arc<PilotService>>,
+    pub kling: Option<Arc<KlingService>>,
+    pub web_mcp: Option<Arc<WebMcpService>>,
+    pub chat_session_id: String,
+}
 
 /// Default automatic continuations after an output-token truncation
 /// (`max_tokens` / `length` / `MAX_TOKENS`) before the turn pauses for the
@@ -273,6 +284,22 @@ pub async fn execute_tool_calls(
     token: &CancellationToken,
     on_delta: &mut (dyn FnMut(ToolCallDelta) + Send),
 ) -> Vec<ToolResultData> {
+    let mcp = ApiMcpServices {
+        pilot: pilot.cloned(),
+        ..ApiMcpServices::default()
+    };
+    execute_tool_calls_with_mcp(calls, set, workspace, &mcp, token, on_delta).await
+}
+
+/// Execute every call in order with all in-process MCP services (Pilot, Kling, WebView research).
+pub async fn execute_tool_calls_with_mcp(
+    calls: &[ParsedToolCall],
+    set: &ToolSet,
+    workspace: Option<&ToolWorkspace>,
+    mcp: &ApiMcpServices,
+    token: &CancellationToken,
+    on_delta: &mut (dyn FnMut(ToolCallDelta) + Send),
+) -> Vec<ToolResultData> {
     let mut results = Vec::with_capacity(calls.len());
     for call in calls {
         on_delta(ToolCallDelta {
@@ -296,17 +323,17 @@ pub async fn execute_tool_calls(
         } else if call.name == "run_command" && !is_mcp {
             // The guest command path races the token itself and kills its
             // process group, so it must not be dropped from the outside.
-            execute_one(call, set, workspace, pilot, token).await
+            execute_one(call, set, workspace, mcp, token).await
         } else if is_mcp {
             // A pilot call's runner kills its own `rish` process group when
             // the owner's token fires, so it is given a short grace to wind
             // down and report instead of being dropped with a child alive.
-            execute_mcp_cancellable(call, set, workspace, pilot, token).await
+            execute_mcp_cancellable(call, set, workspace, mcp, token).await
         } else {
             tokio::select! {
                 biased;
                 () = token.cancelled() => cancelled_result(call),
-                result = execute_one(call, set, workspace, pilot, token) => result,
+                result = execute_one(call, set, workspace, mcp, token) => result,
             }
         };
         // A guest command that echoes its environment (`env`, `set -x`
@@ -330,15 +357,15 @@ pub async fn execute_tool_calls(
 /// before it is abandoned (the runner normally returns within milliseconds).
 const MCP_CANCEL_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// Run one pilot call, letting the runner handle a cancellation itself.
+/// Run one MCP call, letting the runner handle a cancellation itself.
 async fn execute_mcp_cancellable(
     call: &ParsedToolCall,
     set: &ToolSet,
     workspace: Option<&ToolWorkspace>,
-    pilot: Option<&Arc<PilotService>>,
+    mcp: &ApiMcpServices,
     token: &CancellationToken,
 ) -> ToolResultData {
-    let work = execute_one(call, set, workspace, pilot, token);
+    let work = execute_one(call, set, workspace, mcp, token);
     tokio::pin!(work);
     tokio::select! {
         biased;
@@ -383,7 +410,7 @@ async fn execute_one(
     call: &ParsedToolCall,
     set: &ToolSet,
     workspace: Option<&ToolWorkspace>,
-    pilot: Option<&Arc<PilotService>>,
+    mcp: &ApiMcpServices,
     token: &CancellationToken,
 ) -> ToolResultData {
     // Builtins win over MCP servers: a project `.mcp.json` must never be able
@@ -408,13 +435,12 @@ async fn execute_one(
             images: Vec::new(),
         };
     }
-    // Read-only turns never execute a state-changing Pilot tool, even if the
-    // model names one that was filtered out of its schema.
+    // Read-only turns never execute a mutating Pilot or credit-spending Kling tool.
     if set.read_only
         && set
             .mcp
             .iter()
-            .any(|tool| is_mutating_pilot_tool(tool) && tool.name == call.name)
+            .any(|tool| is_mutating_mcp_tool(tool) && tool.name == call.name)
     {
         return ToolResultData {
             id: call.id.clone(),
@@ -424,10 +450,11 @@ async fn execute_one(
             images: Vec::new(),
         };
     }
-    if set.mcp.iter().any(|tool| tool.name == call.name) {
+    if let Some(tool) = set.mcp.iter().find(|tool| tool.name == call.name) {
         return execute_mcp(
             call,
-            pilot,
+            &tool.server_id,
+            mcp,
             workspace,
             set.tool_output_cap_bytes,
             set.gen_tag.as_deref(),
@@ -468,7 +495,7 @@ async fn execute_builtin_blocking(
     }
 }
 
-/// Call one `mesa-pilot` tool in-process over its JSON-RPC handler.
+/// Call one in-process MCP tool (`mesa-pilot`, `mesa-kling`, or research WebView MCP).
 ///
 /// Image blocks in the MCP result (screenshots, burst contact sheets) are
 /// collected into [`ToolResultData::images`] so each dialect builder can
@@ -476,37 +503,64 @@ async fn execute_builtin_blocking(
 /// names the staged JPEG paths the persisted tool trace keeps.
 async fn execute_mcp(
     call: &ParsedToolCall,
-    pilot: Option<&Arc<PilotService>>,
+    server_id: &str,
+    mcp: &ApiMcpServices,
     workspace: Option<&ToolWorkspace>,
     cap: usize,
     gen_tag: Option<&str>,
     owner: Option<&PilotOwner>,
 ) -> ToolResultData {
-    let Some(pilot) = pilot else {
-        return ToolResultData {
-            id: call.id.clone(),
-            name: call.name.clone(),
-            content: format!(
-                "MCP tool '{}' is unavailable because Shizuku is not connected",
-                call.name
-            ),
-            is_error: true,
-            images: Vec::new(),
-        };
-    };
     let request = json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/call",
         "params": { "name": call.name, "arguments": call.arguments },
     });
-    let mut server = PilotServer::new(Arc::clone(pilot))
-        .with_guest_workspace(workspace.cloned())
-        .with_gen_tag(gen_tag);
-    if let Some(owner) = owner {
-        server = server.with_owner(owner.clone());
-    }
-    let Some(line) = server.handle_line(&request.to_string()).await else {
+    let req_line = request.to_string();
+    let response = if server_id == crate::mcp::KLING_SERVER_ID {
+        let Some(kling) = mcp.kling.as_ref() else {
+            return ToolResultData {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                content: "mesa-kling service is unavailable".to_owned(),
+                is_error: true,
+                images: Vec::new(),
+            };
+        };
+        crate::kling::mcp::handle_line(&req_line, &mcp.chat_session_id, kling).await
+    } else if let Some(site) = WebMcpSite::from_server_id(server_id) {
+        let Some(web_mcp) = mcp.web_mcp.as_ref() else {
+            return ToolResultData {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                content: format!("{} MCP service is unavailable", site.server_name()),
+                is_error: true,
+                images: Vec::new(),
+            };
+        };
+        crate::web_mcp::mcp::handle_line(&req_line, site, web_mcp).await
+    } else {
+        let Some(pilot) = mcp.pilot.as_ref() else {
+            return ToolResultData {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                content: format!(
+                    "MCP tool '{}' is unavailable because Shizuku is not connected",
+                    call.name
+                ),
+                is_error: true,
+                images: Vec::new(),
+            };
+        };
+        let mut server = PilotServer::new(Arc::clone(pilot))
+            .with_guest_workspace(workspace.cloned())
+            .with_gen_tag(gen_tag);
+        if let Some(owner) = owner {
+            server = server.with_owner(owner.clone());
+        }
+        server.handle_line(&req_line).await
+    };
+    let Some(line) = response else {
         return ToolResultData {
             id: call.id.clone(),
             name: call.name.clone(),

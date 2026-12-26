@@ -50,6 +50,32 @@ pub fn helper_tool_count() -> u32 {
     4
 }
 
+/// Live `mesa-kling` tool schemas shaped for Mesa's direct API provider tool loop.
+pub async fn api_tool_defs(kling: &KlingService) -> Vec<crate::provider::McpToolDef> {
+    merged_tool_defs(kling)
+        .await
+        .into_iter()
+        .filter_map(|tool| {
+            let name = tool.get("name").and_then(Value::as_str)?.to_owned();
+            let description = tool
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let input_schema = tool
+                .get("inputSchema")
+                .cloned()
+                .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+            Some(crate::provider::McpToolDef {
+                server_id: crate::mcp::KLING_SERVER_ID.to_owned(),
+                name,
+                description,
+                input_schema,
+            })
+        })
+        .collect()
+}
+
 /// Offline fallback probe used when no live [`KlingService`] handle is supplied.
 pub fn probe_offline(server: &McpServerConfig) -> McpTestResult {
     let count = helper_tool_count();

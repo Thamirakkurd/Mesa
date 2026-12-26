@@ -1143,6 +1143,8 @@ impl Session {
             events: self.gen_tx.clone(),
             tool_workspace,
             pilot: None,
+            kling: None,
+            web_mcp: None,
             local_llm,
             unattended: true,
             words: None,

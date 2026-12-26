@@ -53,6 +53,31 @@ pub fn tool_count(site: WebMcpSite) -> u32 {
     }
 }
 
+/// Research WebView tool schemas shaped for Mesa's direct API provider tool loop.
+pub fn api_tool_defs(site: WebMcpSite) -> Vec<crate::provider::McpToolDef> {
+    tool_defs(site)
+        .into_iter()
+        .filter_map(|tool| {
+            let name = tool.get("name").and_then(Value::as_str)?.to_owned();
+            let description = tool
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let input_schema = tool
+                .get("inputSchema")
+                .cloned()
+                .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+            Some(crate::provider::McpToolDef {
+                server_id: site.server_id().to_owned(),
+                name,
+                description,
+                input_schema,
+            })
+        })
+        .collect()
+}
+
 /// Offline probe fallback when called without a live [`WebMcpService`].
 pub fn probe_offline(server: &McpServerConfig) -> McpTestResult {
     let Some(site) = WebMcpSite::from_server_id(&server.id) else {

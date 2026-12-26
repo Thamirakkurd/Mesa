@@ -142,6 +142,11 @@ impl Session {
         let is_local = crate::provider::is_local_provider(&provider_id);
         let in_draft = self.is_in_draft(&session_id).await;
         let desk = self.desk_link(&session_id, &assistant_id);
+        let builtin_mcp = if in_draft {
+            Vec::new()
+        } else {
+            self.builtin_api_mcp_defs().await
+        };
         if let Some(turn_context) = &workspace_turn {
             turns.insert(
                 0,
@@ -156,8 +161,12 @@ impl Session {
                 && (provider_id != mesa_proto::LOCAL_GGUF_PROVIDER_ID
                     || self.local_llm_settings.tools_enabled())
             {
-                let mut set =
-                    self.api_tool_set(turn_context.pilot_enabled, &assistant_id, in_draft);
+                let mut set = self.api_tool_set(
+                    turn_context.pilot_enabled,
+                    &assistant_id,
+                    in_draft,
+                    builtin_mcp.clone(),
+                );
                 set.desk = desk.clone().filter(|_| !in_draft);
                 tool_set = Some(set);
             }
@@ -178,9 +187,17 @@ impl Session {
             let at = usize::from(workspace_turn.is_some());
             turns.insert(at, ChatTurn::new(MessageRole::System, hint));
         }
-        // A chat without a project can wake up again, too.
+        // A chat without a project can still wake up and use enabled built-in MCPs.
         if workspace_turn.is_none() && !is_local {
-            tool_set = desk.map(ToolSet::desk_only);
+            let mut set = desk.map(ToolSet::desk_only);
+            if !builtin_mcp.is_empty() {
+                let target = set.get_or_insert_with(|| ToolSet {
+                    only_desk: true,
+                    ..ToolSet::writable()
+                });
+                target.mcp = builtin_mcp;
+            }
+            tool_set = set;
         }
         // The (provider_id, model_id) from the frame are authoritative:
         // `resolve_session` already queued UpdateSessionModel before dispatch,
@@ -485,7 +502,13 @@ impl Session {
     /// The Orchestrator Read-only safety switch gates mutating tools
     /// exactly like the harness path; `mesa-pilot` MCP tools join only
     /// when the registry enables the row AND Shizuku is connected now.
-    fn api_tool_set(&self, pilot_enabled: bool, gen_tag: &str, in_draft: bool) -> ToolSet {
+    fn api_tool_set(
+        &self,
+        pilot_enabled: bool,
+        gen_tag: &str,
+        in_draft: bool,
+        mut extra_mcp: Vec<McpToolDef>,
+    ) -> ToolSet {
         let read_only = self.section.settings.enabled && self.section.settings.read_only;
         let mut set = if read_only {
             ToolSet::read_only()
@@ -495,10 +518,29 @@ impl Session {
         set.tool_output_cap_bytes = self.quota_settings.tool_output_cap_bytes as usize;
         set.gen_tag = Some(gen_tag.to_owned());
         set.files_only = in_draft;
-        if pilot_enabled && !set.files_only && self.shared.pilot().status().state.connected() {
-            set.mcp = pilot_mcp_defs();
+        if !set.files_only {
+            if pilot_enabled && self.shared.pilot().status().state.connected() {
+                set.mcp.extend(pilot_mcp_defs());
+            }
+            set.mcp.append(&mut extra_mcp);
         }
         set
+    }
+
+    /// Collect enabled in-process Kling and WebView research MCP tool schemas for API providers.
+    async fn builtin_api_mcp_defs(&self) -> Vec<McpToolDef> {
+        let Some(data) = self.load_app_data().await else {
+            return Vec::new();
+        };
+        let mut defs = Vec::new();
+        for server in data.mcp_servers.iter().filter(|s| s.enabled) {
+            if server.is_kling() {
+                defs.extend(crate::kling::mcp::api_tool_defs(&self.shared.kling()).await);
+            } else if let Some(site) = crate::web_mcp::WebMcpSite::from_server_id(&server.id) {
+                defs.extend(crate::web_mcp::mcp::api_tool_defs(site));
+            }
+        }
+        defs
     }
 
     /// Insert live state and return the generation id + cancellation token
@@ -619,11 +661,12 @@ impl Session {
             gen.before = before;
             gen.vision_images = vision_images;
         }
-        // MCP execution needs the live pilot service; the schemas were only
-        // offered when Shizuku was connected at dispatch time.
+        // MCP execution needs the live in-process services.
         let pilot = tool_workspace.as_ref().map(|_| self.shared.pilot());
+        let kling = Some(self.shared.kling());
+        let web_mcp = Some(self.shared.web_mcp());
         // A model without tools has no steps between which it could read anything.
-        let has_steps = |set: &ToolSet| !set.only_desk;
+        let has_steps = |set: &ToolSet| !set.only_desk || !set.mcp.is_empty();
         let words = request.tool_set.as_ref().is_some_and(has_steps).then(|| {
             let (say, words) = mpsc::unbounded_channel();
             if let Some(gen) = self.gens.get_mut(message_id) {
@@ -641,6 +684,8 @@ impl Session {
             events: self.gen_tx.clone(),
             tool_workspace,
             pilot,
+            kling,
+            web_mcp,
             local_llm,
             unattended: false,
             words,

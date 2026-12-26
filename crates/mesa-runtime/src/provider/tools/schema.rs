@@ -192,7 +192,7 @@ pub(super) fn offered_tools(set: &ToolSet) -> Vec<(String, String, Value)> {
     // cannot be talked into calling one.
     let mut mcp = set.mcp.clone();
     if set.read_only {
-        mcp.retain(|tool| !is_mutating_pilot_tool(tool));
+        mcp.retain(|tool| !is_mutating_mcp_tool(tool));
     }
     mcp.sort_by(|left, right| left.name.cmp(&right.name));
     for tool in &mcp {
@@ -332,4 +332,13 @@ fn gemini_type_value(value: &Value) -> Value {
 pub fn is_mutating_pilot_tool(tool: &McpToolDef) -> bool {
     let pilot_server = tool.server_id.contains("mesa-pilot");
     pilot_server && !crate::pilot::mcp::is_read_only_tool(&tool.name)
+}
+
+/// Whether `tool` can mutate device state or spend paid Kling credits.
+pub fn is_mutating_mcp_tool(tool: &McpToolDef) -> bool {
+    if is_mutating_pilot_tool(tool) {
+        return true;
+    }
+    tool.server_id == crate::mcp::KLING_SERVER_ID
+        && !crate::kling::mcp::is_read_only_tool(&tool.name)
 }

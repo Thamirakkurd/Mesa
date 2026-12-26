@@ -36,16 +36,19 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::GEN_IDLE_TIMEOUT;
 use crate::harness::Steer;
+use crate::kling::KlingService;
 use crate::local_llm::{LocalLlmEnsure, ProviderStream};
 use crate::pilot::{PilotOwner, PilotService};
 use crate::provider::tool_loop::{
-    append_tool_turns, classify_http_400, execute_tool_calls, loop_verdict, separator_for,
-    thinking_disabled_notice, tools_disabled_notice, Http400Retry, LoopVerdict, RunawayGuard,
+    append_tool_turns, classify_http_400, execute_tool_calls_with_mcp, loop_verdict, separator_for,
+    thinking_disabled_notice, tools_disabled_notice, ApiMcpServices, Http400Retry, LoopVerdict,
+    RunawayGuard,
 };
 use crate::provider::{
     apply_gateway_headers, compact_history, pump_sse, resolve_adapter, ChatTurn, GenerationRequest,
     ParsedToolCall, PumpOutcome, StreamEvent, ThinkingBlock, ToolWorkspace,
 };
+use crate::web_mcp::WebMcpService;
 
 /// One coalescing-friendly event produced by a generation task.
 #[derive(Debug, Clone, PartialEq)]
@@ -134,6 +137,10 @@ pub struct GenerationJob {
     pub tool_workspace: Option<ToolWorkspace>,
     /// In-process `mesa-pilot` service for MCP tool calls, when offered.
     pub pilot: Option<Arc<PilotService>>,
+    /// In-process `mesa-kling` service for Kling AI MCP tool calls.
+    pub kling: Option<Arc<KlingService>>,
+    /// In-process Reddit/X/YouTube WebView research MCP service.
+    pub web_mcp: Option<Arc<WebMcpService>>,
     /// Local GGUF auto-start handle (`local-gguf` turns only): ensures the
     /// managed `llama-server` is healthy before the first stream and
     /// refreshes its idle timer.
@@ -196,6 +203,8 @@ pub async fn run_generation(job: GenerationJob) {
         events,
         tool_workspace,
         pilot,
+        kling,
+        web_mcp,
         local_llm,
         unattended,
         words,
@@ -223,7 +232,12 @@ pub async fn run_generation(job: GenerationJob) {
                 &token,
                 TurnEnv {
                     tool_workspace: tool_workspace.as_ref(),
-                    pilot: pilot.as_ref(),
+                    mcp: ApiMcpServices {
+                        pilot,
+                        kling,
+                        web_mcp,
+                        chat_session_id: request.session_id.clone(),
+                    },
                     unattended,
                     words,
                 },
@@ -317,7 +331,7 @@ impl CollectedUsage {
 /// Ambient runtime resources for one streamed turn.
 struct TurnEnv<'a> {
     tool_workspace: Option<&'a ToolWorkspace>,
-    pilot: Option<&'a Arc<PilotService>>,
+    mcp: ApiMcpServices,
     /// Orchestrator stages and Table seats: no Continue chip exists, so the
     /// tool-loop cap and the truncation pause do not apply.
     unattended: bool,
@@ -344,7 +358,7 @@ async fn stream(
 ) -> Result<(), Failure> {
     let TurnEnv {
         tool_workspace,
-        pilot,
+        mcp,
         unattended,
         mut words,
     } = env;
@@ -499,7 +513,7 @@ async fn stream(
             &calls,
             &set,
             tool_workspace,
-            pilot,
+            &mcp,
             token,
             &mut guard,
             unattended,
@@ -621,7 +635,7 @@ async fn run_tool_step(
     calls: &[ParsedToolCall],
     set: &crate::provider::ToolSet,
     tool_workspace: Option<&ToolWorkspace>,
-    pilot: Option<&Arc<PilotService>>,
+    mcp: &ApiMcpServices,
     token: &CancellationToken,
     guard: &mut RunawayGuard,
     unattended: bool,
@@ -640,7 +654,7 @@ async fn run_tool_step(
     // precedes its tool-call deltas (see `GenEventKind::IterationText`).
     sink.send(GenEventKind::IterationText(collected.text.clone()));
     let mut results =
-        execute_tool_calls(calls, set, tool_workspace, pilot, token, &mut on_delta).await;
+        execute_tool_calls_with_mcp(calls, set, tool_workspace, mcp, token, &mut on_delta).await;
     guard.record(calls, &results);
     nudge_repeated_failure(guard, &mut results);
     append_tool_turns(

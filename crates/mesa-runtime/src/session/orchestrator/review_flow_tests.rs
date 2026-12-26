@@ -826,6 +826,8 @@ async fn api_and_cli_tasks_stamp_their_bound_generation_id_on_every_event() {
         events: tx,
         tool_workspace: None,
         pilot: None,
+        kling: None,
+        web_mcp: None,
         local_llm: None,
         unattended: true,
         words: None,
