@@ -1250,7 +1250,10 @@ class WebMcpSheet(private val activity: Activity) {
                   }
                 }
                 function decodeXml(s) {
-                  return s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+                  return s.replace(/<[^>]+>/g, '')
+                    .replace(/&#x([0-9a-fA-F]+);/g, function(_, h) { return String.fromCharCode(parseInt(h, 16)); })
+                    .replace(/&#(\d+);/g, function(_, n) { return String.fromCharCode(parseInt(n, 10)); })
+                    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
                     .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\s+/g, ' ').trim();
                 }
                 try {
@@ -1287,6 +1290,13 @@ class WebMcpSheet(private val activity: Activity) {
                   var vd = (player && player.videoDetails) || {};
                   var micro = (player && player.microformat && player.microformat.playerMicroformatRenderer) || {};
                   var tracks = (player && player.captions && player.captions.playerCaptionsTracklistRenderer && player.captions.playerCaptionsTracklistRenderer.captionTracks) || [];
+                  if (!tracks.length) {
+                    var androidPlayer = await innertubePost('player', {
+                      videoId: vid,
+                      context: { client: { clientName: 'ANDROID', clientVersion: '20.10.38', hl: 'en' } }
+                    });
+                    tracks = (androidPlayer && androidPlayer.captions && androidPlayer.captions.playerCaptionsTracklistRenderer && androidPlayer.captions.playerCaptionsTracklistRenderer.captionTracks) || [];
+                  }
 
                   if (action === 'youtube_video') {
                     reply(true, {
@@ -1319,8 +1329,13 @@ class WebMcpSheet(private val activity: Activity) {
                       return pref || null;
                     }
                     var chosen = pickTrack(want) || pickTrack('en') || tracks[0];
-                    var capUrl = chosen.baseUrl;
-                    if (capUrl.indexOf('fmt=') < 0) capUrl += '&fmt=json3';
+                    var capUrl = chosen.baseUrl || '';
+                    try {
+                      var parsedCap = new URL(capUrl, location.href);
+                      if (parsedCap.pathname.indexOf('/api/timedtext') === 0) {
+                        capUrl = parsedCap.pathname + parsedCap.search;
+                      }
+                    } catch (_) {}
                     var cRes = await fetch(capUrl, { credentials: 'include' });
                     if (!cRes.ok) { reply(false, 'Transcript fetch HTTP ' + cRes.status); return; }
                     var rawCap = await cRes.text();
@@ -1334,6 +1349,13 @@ class WebMcpSheet(private val activity: Activity) {
                         var txt = ev.segs.map(function(s) { return s.utf8 || ''; }).join('').replace(/\s+/g, ' ').trim();
                         if (!txt) continue;
                         lines.push('[' + fmtTime(ev.tStartMs || 0) + '] ' + txt);
+                      }
+                    } else if (rawCap.indexOf('<p ') >= 0 || rawCap.indexOf('<p>') >= 0) {
+                      var pRx = /<p\b[^>]*\bt="(\d+)"[^>]*>([\s\S]*?)<\/p>/g;
+                      var pMatch;
+                      while ((pMatch = pRx.exec(rawCap)) !== null) {
+                        var pText = decodeXml(pMatch[2]);
+                        if (pText) lines.push('[' + fmtTime(parseInt(pMatch[1], 10)) + '] ' + pText);
                       }
                     } else {
                       var rx = /<text[^>]*start="([^"]+)"[^>]*>([\s\S]*?)<\/text>/g;
