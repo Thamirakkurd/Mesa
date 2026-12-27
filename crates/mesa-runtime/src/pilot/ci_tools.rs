@@ -1083,6 +1083,16 @@ async fn request_json_with_body(
     Ok((status, value))
 }
 
+/// What GitHub is asked for. It gives the file of a release only for `octet-stream`, and
+/// refuses the files of a build with 415 when they are asked for in that way.
+fn accept_for(url: &str) -> &'static str {
+    if url.contains("/actions/artifacts/") {
+        "application/vnd.github+json"
+    } else {
+        "application/octet-stream"
+    }
+}
+
 /// Stream a download to `<dest>.part`, enforcing the APK size cap and the
 /// call token, then rename it into place. The token is attached only when
 /// the URL is on `api.github.com`; the client redirect policy strips it on
@@ -1096,7 +1106,7 @@ async fn download_to_file(
 ) -> Result<u64, String> {
     let mut request = client
         .get(url)
-        .header("accept", "application/octet-stream")
+        .header("accept", accept_for(url))
         .header("user-agent", "Mesa");
     let api_asset = url.starts_with("https://api.github.com/");
     if api_asset && !token.is_empty() {

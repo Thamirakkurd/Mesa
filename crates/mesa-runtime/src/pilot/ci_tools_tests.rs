@@ -10,10 +10,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    bounded_log_tail, extract_apk_from_zip, failed_job_id, glob_match, head_sha_from_git_dir,
-    is_commit_sha, is_run_id, origin_from_git_config, pick_asset, rank_artifact_ids, redact_token,
-    release_action, resolve_repo, runs_url, watch_loop, watch_target_from_args, ReleaseAction,
-    WatchTarget, DEFAULT_ASSET_PATTERN, LOG_TAIL_BYTES, PILOT_CONTRACT,
+    accept_for, bounded_log_tail, extract_apk_from_zip, failed_job_id, glob_match,
+    head_sha_from_git_dir, is_commit_sha, is_run_id, origin_from_git_config, pick_asset,
+    rank_artifact_ids, redact_token, release_action, resolve_repo, runs_url, watch_loop,
+    watch_target_from_args, ReleaseAction, WatchTarget, DEFAULT_ASSET_PATTERN, LOG_TAIL_BYTES,
+    PILOT_CONTRACT,
 };
 use crate::pilot::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
 use crate::pilot::PilotService;
@@ -33,6 +34,15 @@ fn service_in(dir: &std::path::Path) -> Arc<PilotService> {
         DEFAULT_APP_ID,
         Arc::new(StubRunner),
     ))
+}
+
+#[test]
+fn builds_and_releases_are_asked_for_in_their_own_way() {
+    let api = "https://api.github.com/repos/o/r";
+    let build = accept_for(&format!("{api}/actions/artifacts/7/zip"));
+    assert_eq!(build, "application/vnd.github+json");
+    let release = accept_for(&format!("{api}/releases/assets/7"));
+    assert_eq!(release, "application/octet-stream");
 }
 
 #[test]
