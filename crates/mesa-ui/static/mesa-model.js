@@ -37,19 +37,124 @@
     return painter;
   }
 
+  /* glass:begin */
+  function materialsOf(part) {
+    if (!part || !part.material) { return []; }
+    return Array.isArray(part.material) ? part.material : [part.material];
+  }
+
+  function isClear(paint) {
+    return Boolean(paint && (paint.transmission > 0 || (paint.transparent && paint.opacity < 0.9)));
+  }
+
+  function token(name, fallback) {
+    try {
+      var value = window.getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+      return value || fallback;
+    } catch (ignored) {
+      return fallback;
+    }
+  }
+
+  /* Resolve any CSS colour (including oklch with wallpaper tokens) to 0xRRGGBB for WebGL clear. */
+  function colourHex(cssColour, fallbackHex) {
+    try {
+      var probe = document.createElement('canvas');
+      probe.width = probe.height = 1;
+      var pen = probe.getContext('2d');
+      pen.fillStyle = cssColour;
+      pen.fillRect(0, 0, 1, 1);
+      var data = pen.getImageData(0, 0, 1, 1).data;
+      if (data && data[3] > 0) {
+        return (data[0] << 16) | (data[1] << 8) | data[2];
+      }
+    } catch (ignored) { /* headless or mock canvas */ }
+    return fallbackHex;
+  }
+
+  /* Match the CSS radial backdrop so Three.js's transmission pass refracts the stage, not 0xffffff. */
+  function backdrop(T) {
+    var dark = isDark();
+    var s1 = token('--s1', dark ? '#26242b' : '#e6ebf0');
+    var s2 = token('--s2', dark ? '#36323e' : '#d8e0e8');
+    var inner = dark ? s2 : s1;
+    var outer = dark ? s1 : s2;
+    var side = 512;
+    var canvas = document.createElement('canvas');
+    canvas.width = canvas.height = side;
+    var pen = canvas.getContext('2d');
+    var glow = pen.createRadialGradient(side * 0.5, side * 0.28, 0, side * 0.5, side * 0.28, side * 0.72);
+    glow.addColorStop(0, inner);
+    glow.addColorStop(1, outer);
+    pen.fillStyle = glow;
+    pen.fillRect(0, 0, side, side);
+    var picture = new T.CanvasTexture(canvas);
+    picture.colorSpace = T.SRGBColorSpace;
+    return { texture: picture, edge: colourHex(outer, dark ? 0x26242b : 0xd8e0e8) };
+  }
+
+  /* RoomEnvironment plus two dark negative-fill flags so clear glass shows crisp edges. */
+  function studio(T, painter) {
+    var room = new T.RoomEnvironment();
+    var flagShape = new T.PlaneGeometry(7, 18);
+    var flagPaint = new T.MeshBasicMaterial({ color: 0x0e131b });
+    var left = new T.Mesh(flagShape, flagPaint);
+    left.position.set(-14, 3.5, 4);
+    left.rotation.y = Math.PI / 2;
+    var right = new T.Mesh(flagShape, flagPaint);
+    right.position.set(14, 3.5, 4);
+    right.rotation.y = -Math.PI / 2;
+    room.add(left, right);
+    var maker = new T.PMREMGenerator(painter);
+    var env = maker.fromScene(room, 0.04).texture;
+    maker.dispose();
+    room.dispose();
+    flagShape.dispose();
+    flagPaint.dispose();
+    return env;
+  }
+
+  /* Give thin glTF transmission materials real refraction depth when KHR_materials_volume is absent. */
+  function tuneGlass(scene, most) {
+    scene.traverse(function (part) {
+      if (!part.isMesh) { return; }
+      materialsOf(part).forEach(function (paint) {
+        if (!(paint && paint.transmission > 0)) { return; }
+        if (!paint.thickness) {
+          paint.thickness = most * 0.08;
+        }
+        if (
+          paint.attenuationDistance === Infinity &&
+          paint.attenuationColor &&
+          paint.color &&
+          paint.color.r > 0.85 && paint.color.g > 0.85 && paint.color.b > 0.85
+        ) {
+          paint.attenuationDistance = most * 1.8;
+          paint.attenuationColor.setHex(0xd0e2ee);
+        }
+      });
+    });
+  }
+
   function parse(T, url) {
     return new T.GLTFLoader().loadAsync(url).then(function (file) {
       var triangles = 0;
+      var hasGlass = false;
       file.scene.traverse(function (part) {
         if (!part.isMesh) { return; }
+        var paints = materialsOf(part);
+        var clear = paints.some(isClear);
+        if (paints.some(function (paint) { return Boolean(paint && paint.transmission > 0); })) {
+          hasGlass = true;
+        }
         part.castShadow = true;
-        part.receiveShadow = true;
+        part.receiveShadow = !clear;
         // Its box stands still while its bones move.
         part.frustumCulled = false;
         var shape = part.geometry;
         triangles += (shape.index ? shape.index.count : shape.attributes.position.count) / 3;
       });
-      return { scene: file.scene, moves: file.animations, triangles: Math.round(triangles) };
+      return { scene: file.scene, moves: file.animations, triangles: Math.round(triangles), glass: hasGlass };
     });
   }
 
@@ -86,10 +191,8 @@
   /* Everything that is drawn: the thing itself, light, its shadow, and the lines if wanted. */
   function stage(T, painter, thing, hasLines) {
     var scene = new T.Scene();
-    var maker = new T.PMREMGenerator(painter);
-    scene.environment = maker.fromScene(new T.RoomEnvironment(), 0.04).texture;
-    scene.environmentIntensity = 0.6;
-    maker.dispose();
+    scene.environment = studio(T, painter);
+    scene.environmentIntensity = 0.65;
     scene.add(thing.scene);
     thing.scene.updateMatrixWorld(true);
 
@@ -98,6 +201,15 @@
     var size = box.getSize(new T.Vector3());
     var middle = box.getCenter(new T.Vector3());
     var most = Math.max(size.x, size.y, size.z);
+
+    if (thing.glass) {
+      tuneGlass(thing.scene, most);
+      var bg = backdrop(T);
+      scene.background = bg.texture;
+      painter.setClearColor(bg.edge, 1);
+    } else {
+      painter.setClearColor(0x000000, 0);
+    }
 
     var sun = new T.DirectionalLight(0xfff4e6, 2);
     sun.position.set(middle.x + most * 1.2, box.min.y + most * 2.4, middle.z + most * 1.6);
@@ -159,8 +271,10 @@
         paint.dispose();
       });
     });
+    if (root.background && root.background.isTexture) { root.background.dispose(); }
     if (root.environment) { root.environment.dispose(); }
   }
+  /* glass:end */
 
   /* ---- the movements ---------------------------------------------------- */
 
