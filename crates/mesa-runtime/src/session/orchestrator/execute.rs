@@ -1521,7 +1521,7 @@ impl Session {
         Some(row.clone())
     }
 
-    pub(super) async fn persist_and_emit_section(&self, section: SectionSummary) {
+    pub(in crate::session) async fn persist_and_emit_section(&self, section: SectionSummary) {
         self.conv(ConvCmd::UpsertSection {
             section: section.clone(),
         });
@@ -1533,7 +1533,7 @@ impl Session {
     }
 
     /// Publish one sectioned run.
-    pub(super) async fn emit_run(&self, run: &SectionedRunSummary) {
+    pub(in crate::session) async fn emit_run(&self, run: &SectionedRunSummary) {
         self.emit(DaemonBody::SectionedRunUpdated(run.clone()))
             .await;
     }
