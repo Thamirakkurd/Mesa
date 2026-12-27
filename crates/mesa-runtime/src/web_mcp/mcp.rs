@@ -430,12 +430,14 @@ async fn enrich_reddit_output(
 }
 
 fn summarize_reddit_media_obj(obj: &mut serde_json::Map<String, Value>, include_media: bool) {
+    let has_video = obj.contains_key("video");
     let video_dur = obj
         .get("video")
-        .map(|video| video.get("duration_sec").and_then(Value::as_u64).unwrap_or(0));
-    if let Some(dur) = video_dur {
+        .and_then(|v| v.get("duration_sec"))
+        .and_then(Value::as_u64);
+    if has_video {
         obj.insert("has_video".to_owned(), Value::Bool(true));
-        if dur > 0 {
+        if let Some(dur) = video_dur.filter(|&d| d > 0) {
             obj.insert("video_duration_sec".to_owned(), json!(dur));
         }
     }
