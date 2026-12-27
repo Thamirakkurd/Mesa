@@ -16,8 +16,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use mesa_core::now_ms;
-use mesa_proto::{HarnessId, McpServerConfig, McpTestResult, QuotaSettings, SectionedSettings};
+use mesa_core::{new_id, now_ms};
+use mesa_proto::{
+    HarnessId, McpServerConfig, McpTestResult, QuotaSettings, SectionStatus, SectionSummary,
+    SectionedRunStatus, SectionedRunSummary, SectionedSettings,
+};
 use serde_json::{json, Value};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{oneshot, Notify, Semaphore};
@@ -129,6 +132,7 @@ pub struct AvailableHarness {
 /// Intentionally has no `Debug` implementation because `api_keys` holds
 /// in-memory provider secrets strictly inside daemon RAM.
 pub struct AgentsRuntimeSnapshot {
+    pub active_session_id: Option<String>,
     pub active_project_root: Option<String>,
     pub workspace_root: PathBuf,
     pub launcher: Option<ShellLauncher>,
@@ -162,6 +166,16 @@ pub enum AgentAsk {
     },
     /// Non-blocking status notice shown in Mesa's UI.
     Notice { ok: bool, text: String },
+    /// Create or update an inline Orchestrator V3 live run card in chat.
+    RunUpsert(SectionedRunSummary),
+    /// Create or update one expandable worker step inside an inline run card.
+    SectionUpsert(SectionSummary),
+    /// Stream one live text chunk into a running worker card.
+    SectionDelta {
+        session_id: String,
+        section_id: String,
+        text: String,
+    },
 }
 
 /// One task requested by the Coordinator in `delegate_tasks`.
@@ -211,6 +225,8 @@ impl ResolvedTarget {
 struct AgentWorker {
     id: String,
     chat_session_id: String,
+    run_id: String,
+    section_id: String,
     role_label: String,
     target: ResolvedTarget,
     mode: DelegateMode,
@@ -274,6 +290,7 @@ impl AgentWorker {
 /// Process-wide Orchestrator V3 delegation coordinator shared by the bridge and API tool loop.
 pub struct AgentsService {
     workers: Mutex<HashMap<String, AgentWorker>>,
+    v3_runs: Mutex<HashMap<String, SectionedRunSummary>>,
     next_id: AtomicU64,
     asks_tx: UnboundedSender<AgentAsk>,
     asks_rx: Mutex<Option<UnboundedReceiver<AgentAsk>>>,
@@ -287,6 +304,7 @@ impl AgentsService {
         let (asks_tx, asks_rx) = unbounded_channel();
         Self {
             workers: Mutex::new(HashMap::new()),
+            v3_runs: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             asks_tx,
             asks_rx: Mutex::new(Some(asks_rx)),
@@ -389,6 +407,69 @@ impl AgentsService {
             ok,
             text: text.into(),
         });
+    }
+
+    fn emit_run_upsert(&self, run: SectionedRunSummary) {
+        let _ = self.asks_tx.send(AgentAsk::RunUpsert(run));
+    }
+
+    fn emit_section_upsert(&self, section: SectionSummary) {
+        let _ = self.asks_tx.send(AgentAsk::SectionUpsert(section));
+    }
+
+    /// Update one section in `v3_runs`, recompute the parent run status, and emit both.
+    fn sync_v3_section(&self, run_id: &str, section: SectionSummary) {
+        self.emit_section_upsert(section.clone());
+        let updated_run = {
+            let mut runs = self.v3_runs.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(run) = runs.get_mut(run_id) else {
+                return;
+            };
+            if let Some(existing) = run.sections.iter_mut().find(|s| s.id == section.id) {
+                *existing = section;
+            } else {
+                run.sections.push(section);
+            }
+            let any_running = run
+                .sections
+                .iter()
+                .any(|s| matches!(s.status, SectionStatus::Running | SectionStatus::Pending));
+            let any_failed = run
+                .sections
+                .iter()
+                .any(|s| s.status == SectionStatus::Failed);
+            let all_cancelled = !run.sections.is_empty()
+                && run
+                    .sections
+                    .iter()
+                    .all(|s| s.status == SectionStatus::Cancelled);
+            run.status = if any_running {
+                SectionedRunStatus::Running
+            } else if all_cancelled {
+                SectionedRunStatus::Cancelled
+            } else if any_failed {
+                SectionedRunStatus::Failed
+            } else {
+                SectionedRunStatus::Completed
+            };
+            run.clone()
+        };
+        self.emit_run_upsert(updated_run);
+    }
+
+    fn append_v3_merge_note(&self, run_id: &str, note: &str) {
+        let updated_run = {
+            let mut runs = self.v3_runs.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(run) = runs.get_mut(run_id) else {
+                return;
+            };
+            if !run.merged_output.is_empty() {
+                run.merged_output.push('\n');
+            }
+            run.merged_output.push_str(note);
+            run.clone()
+        };
+        self.emit_run_upsert(updated_run);
     }
 
     /// List every ready CLI harness and configured API provider + models.
@@ -562,12 +643,23 @@ impl AgentsService {
             None
         };
 
+        let effective_session_id = if chat_session_id.trim().is_empty() {
+            snap.active_session_id.clone().unwrap_or_default()
+        } else {
+            chat_session_id.to_owned()
+        };
+        let run_id = new_id("v3run");
+        let run_created_at = now_ms();
+
         let mut spawned_ids = Vec::with_capacity(prepared.len());
         let mut notifies = Vec::with_capacity(prepared.len());
+        let mut initial_sections = Vec::with_capacity(prepared.len());
+        let mut jobs_to_spawn = Vec::with_capacity(prepared.len());
 
         for (target, role_label, mode, prompt) in prepared {
             let seq = self.next_id.fetch_add(1, Ordering::Relaxed);
             let agent_id = format!("ag_{seq}");
+            let section_id = format!("{run_id}:{agent_id}");
             let (repo_dir, worktree_dir, branch) = if mode == DelegateMode::Edit {
                 let repo = edit_repo_dir
                     .clone()
@@ -592,11 +684,26 @@ impl AgentsService {
                 (None, None, None)
             };
 
+            let section_row = SectionSummary {
+                id: section_id.clone(),
+                run_id: run_id.clone(),
+                session_id: effective_session_id.clone(),
+                title: role_label.clone(),
+                status: SectionStatus::Running,
+                output: String::new(),
+                error: String::new(),
+                provider_id: target.provider_id().to_owned(),
+                model_id: target.model_id().to_owned(),
+            };
+            initial_sections.push(section_row);
+
             let cancel = CancellationToken::new();
             let done_notify = Arc::new(Notify::new());
             let worker = AgentWorker {
                 id: agent_id.clone(),
-                chat_session_id: chat_session_id.to_owned(),
+                chat_session_id: effective_session_id.clone(),
+                run_id: run_id.clone(),
+                section_id: section_id.clone(),
                 role_label: role_label.clone(),
                 target: target.clone(),
                 mode,
@@ -621,26 +728,54 @@ impl AgentsService {
                 .unwrap_or_else(PoisonError::into_inner)
                 .insert(agent_id.clone(), worker);
 
-            self.emit_notice(
-                true,
-                format!(
-                    "Orchestrator: {} ({}/{}) started",
-                    role_label,
-                    target.provider_id(),
-                    target.model_id()
-                ),
-            );
-
             spawned_ids.push(agent_id.clone());
             notifies.push((agent_id.clone(), Arc::clone(&done_notify)));
+            jobs_to_spawn.push((
+                agent_id,
+                section_id,
+                target,
+                role_label,
+                mode,
+                prompt,
+                worktree_dir,
+                cancel,
+            ));
+        }
 
+        // Publish the live inline Orchestrator V3 card immediately before workers start streaming.
+        if !effective_session_id.is_empty() {
+            let run = SectionedRunSummary {
+                id: run_id.clone(),
+                session_id: effective_session_id.clone(),
+                prompt: String::new(),
+                status: SectionedRunStatus::Running,
+                sections: initial_sections.clone(),
+                merged_output: String::new(),
+                created_at_ms: run_created_at,
+            };
+            self.v3_runs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(run_id.clone(), run.clone());
+            self.emit_run_upsert(run);
+            for sec in initial_sections {
+                self.emit_section_upsert(sec);
+            }
+        }
+
+        for (agent_id, section_id, target, role_label, mode, prompt, worktree_dir, cancel) in
+            jobs_to_spawn
+        {
             let svc = Arc::clone(self);
             let snap_c = Arc::clone(&snap);
-            let chat_id = chat_session_id.to_owned();
+            let chat_id = effective_session_id.clone();
+            let run_id_c = run_id.clone();
             tokio::spawn(async move {
                 svc.execute_worker_turn(
                     agent_id,
                     chat_id,
+                    run_id_c,
+                    section_id,
                     target,
                     role_label,
                     mode,
@@ -713,7 +848,18 @@ impl AgentsService {
             return Err("message cannot be empty.".to_owned());
         }
         let snap = Arc::new(self.runtime_snapshot().await?);
-        let (target, role_label, mode, prior_turns, cli_session_id, worktree_dir, cancel, notify) = {
+        let (
+            run_id,
+            effective_session_id,
+            target,
+            role_label,
+            mode,
+            prior_turns,
+            cli_session_id,
+            worktree_dir,
+            cancel,
+            notify,
+        ) = {
             let mut map = self.workers.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(worker) = map.get_mut(agent_id) else {
                 return Err(format!("Unknown agent_id '{agent_id}'."));
@@ -732,12 +878,25 @@ impl AgentsService {
                     worker.status.as_str()
                 ));
             }
+            let follow_seq = self.next_id.fetch_add(1, Ordering::Relaxed);
+            worker.section_id = format!("{}:{agent_id}:f{follow_seq}", worker.run_id);
             worker.status = WorkerStatus::Running;
             worker.error = None;
             worker.finished_at_ms = None;
             worker.cancel = CancellationToken::new();
             worker.done_notify = Arc::new(Notify::new());
+            let sess = if worker.chat_session_id.is_empty() {
+                if chat_session_id.trim().is_empty() {
+                    snap.active_session_id.clone().unwrap_or_default()
+                } else {
+                    chat_session_id.to_owned()
+                }
+            } else {
+                worker.chat_session_id.clone()
+            };
             (
+                worker.run_id.clone(),
+                sess,
                 worker.target.clone(),
                 worker.role_label.clone(),
                 worker.mode,
@@ -748,16 +907,42 @@ impl AgentsService {
                 Arc::clone(&worker.done_notify),
             )
         };
+        let section_id = self
+            .workers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(agent_id)
+            .map(|w| w.section_id.clone())
+            .unwrap_or_else(|| format!("{run_id}:{agent_id}:followup"));
+        let follow_title = format!("{role_label} · Follow-up");
+        if !effective_session_id.is_empty() {
+            self.sync_v3_section(
+                &run_id,
+                SectionSummary {
+                    id: section_id.clone(),
+                    run_id: run_id.clone(),
+                    session_id: effective_session_id.clone(),
+                    title: follow_title.clone(),
+                    status: SectionStatus::Running,
+                    output: String::new(),
+                    error: String::new(),
+                    provider_id: target.provider_id().to_owned(),
+                    model_id: target.model_id().to_owned(),
+                },
+            );
+        }
 
         let svc = Arc::clone(self);
         let id = agent_id.to_owned();
-        let chat_id = chat_session_id.to_owned();
+        let chat_id = effective_session_id;
         tokio::spawn(async move {
             svc.execute_worker_turn(
                 id,
                 chat_id,
+                run_id,
+                section_id,
                 target,
-                role_label,
+                follow_title,
                 mode,
                 message,
                 prior_turns,
@@ -859,14 +1044,20 @@ impl AgentsService {
 
         match outcome {
             MergeOutcome::Merged { commit_sha } => {
-                if let Some(worker) = self
-                    .workers
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .get_mut(agent_id)
-                {
-                    worker.status = WorkerStatus::Merged;
-                    worker.commit_sha = Some(commit_sha.clone());
+                let run_id_for_note = {
+                    let mut map = self.workers.lock().unwrap_or_else(PoisonError::into_inner);
+                    map.get_mut(agent_id).map(|worker| {
+                        worker.status = WorkerStatus::Merged;
+                        worker.commit_sha = Some(commit_sha.clone());
+                        worker.run_id.clone()
+                    })
+                };
+                if let Some(run_id) = run_id_for_note {
+                    let short_sha: String = commit_sha.chars().take(8).collect();
+                    self.append_v3_merge_note(
+                        &run_id,
+                        &format!("Merged **{role_label}** (`{short_sha}`) into the main branch."),
+                    );
                 }
                 self.emit_notice(true, format!("Merged {role_label} ({agent_id})"));
                 Ok(json!({
@@ -919,6 +1110,19 @@ impl AgentsService {
         }))
     }
 
+    /// Cancel all running delegated workers belonging to one V3 inline run card.
+    pub fn cancel_run(&self, run_id: &str) {
+        let mut map = self.workers.lock().unwrap_or_else(PoisonError::into_inner);
+        for worker in map.values_mut() {
+            if worker.run_id == run_id && worker.status == WorkerStatus::Running {
+                worker.cancel.cancel();
+                worker.status = WorkerStatus::Cancelled;
+                worker.finished_at_ms = Some(now_ms());
+                worker.done_notify.notify_waiters();
+            }
+        }
+    }
+
     /// Cancel all running delegated workers owned by `chat_session_id`.
     pub fn cancel_chat_workers(&self, chat_session_id: &str) {
         let mut map = self.workers.lock().unwrap_or_else(PoisonError::into_inner);
@@ -960,6 +1164,8 @@ impl AgentsService {
         self: Arc<Self>,
         agent_id: String,
         chat_session_id: String,
+        run_id: String,
+        section_id: String,
         target: ResolvedTarget,
         role_label: String,
         mode: DelegateMode,
@@ -975,6 +1181,14 @@ impl AgentsService {
         } else {
             self.api_sem.acquire().await.ok()
         };
+
+        let stream_sink = (!chat_session_id.is_empty()).then(|| {
+            (
+                self.asks_tx.clone(),
+                chat_session_id.clone(),
+                section_id.clone(),
+            )
+        });
 
         let outcome = match &target {
             ResolvedTarget::Api {
@@ -995,6 +1209,7 @@ impl AgentsService {
                     worktree_dir.as_deref(),
                     &snap,
                     Arc::clone(&self.web_mcp),
+                    stream_sink,
                     cancel.clone(),
                 )
                 .await
@@ -1011,6 +1226,7 @@ impl AgentsService {
                     cli_session_id,
                     worktree_dir.as_deref(),
                     &snap,
+                    stream_sink,
                     cancel.clone(),
                 )
                 .await
@@ -1050,35 +1266,73 @@ impl AgentsService {
             }
         }
 
-        let mut map = self.workers.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(worker) = map.get_mut(&agent_id) {
-            // Preserve Discarded status if discarded mid-flight.
-            if worker.status != WorkerStatus::Discarded {
-                worker.status = if cancel.is_cancelled() {
-                    WorkerStatus::Cancelled
-                } else if outcome.error.is_some() {
-                    WorkerStatus::Failed
-                } else {
-                    WorkerStatus::Completed
-                };
+        let (final_status, display_output, final_error) = {
+            let mut map = self.workers.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut status_out = WorkerStatus::Completed;
+            let mut body_out = truncate_chars(&outcome.output, MAX_OUTPUT_CHARS);
+            let err_out = outcome.error.clone().unwrap_or_default();
+            if mode == DelegateMode::Edit && !diff_preview.is_empty() {
+                if !body_out.is_empty() {
+                    body_out.push_str("\n\n");
+                }
+                body_out.push_str("```diff\n");
+                body_out.push_str(&diff_preview);
+                body_out.push_str("\n```");
             }
-            worker.output = truncate_chars(&outcome.output, MAX_OUTPUT_CHARS);
-            worker.error = outcome.error;
-            worker.turns = outcome.turns;
-            if outcome.cli_session_id.is_some() {
-                worker.cli_session_id = outcome.cli_session_id;
+            if let Some(worker) = map.get_mut(&agent_id) {
+                // Preserve Discarded status if discarded mid-flight.
+                if worker.status != WorkerStatus::Discarded {
+                    worker.status = if cancel.is_cancelled() {
+                        WorkerStatus::Cancelled
+                    } else if outcome.error.is_some() {
+                        WorkerStatus::Failed
+                    } else {
+                        WorkerStatus::Completed
+                    };
+                }
+                status_out = worker.status;
+                worker.output = truncate_chars(&outcome.output, MAX_OUTPUT_CHARS);
+                worker.error = outcome.error;
+                worker.turns = outcome.turns;
+                if outcome.cli_session_id.is_some() {
+                    worker.cli_session_id = outcome.cli_session_id;
+                }
+                if commit_sha.is_some() {
+                    worker.commit_sha = commit_sha;
+                }
+                if !diff_stat.is_empty() {
+                    worker.diff_stat = diff_stat;
+                }
+                if !diff_preview.is_empty() {
+                    worker.diff_preview = diff_preview;
+                }
+                worker.finished_at_ms = Some(now_ms());
+                worker.done_notify.notify_waiters();
             }
-            if commit_sha.is_some() {
-                worker.commit_sha = commit_sha;
-            }
-            if !diff_stat.is_empty() {
-                worker.diff_stat = diff_stat;
-            }
-            if !diff_preview.is_empty() {
-                worker.diff_preview = diff_preview;
-            }
-            worker.finished_at_ms = Some(now_ms());
-            worker.done_notify.notify_waiters();
+            (status_out, body_out, err_out)
+        };
+
+        if !chat_session_id.is_empty() {
+            let section_status = match final_status {
+                WorkerStatus::Running => SectionStatus::Running,
+                WorkerStatus::Completed | WorkerStatus::Merged => SectionStatus::Completed,
+                WorkerStatus::Failed => SectionStatus::Failed,
+                WorkerStatus::Cancelled | WorkerStatus::Discarded => SectionStatus::Cancelled,
+            };
+            self.sync_v3_section(
+                &run_id,
+                SectionSummary {
+                    id: section_id,
+                    run_id: run_id.clone(),
+                    session_id: chat_session_id,
+                    title: role_label,
+                    status: section_status,
+                    output: display_output,
+                    error: final_error,
+                    provider_id: target.provider_id().to_owned(),
+                    model_id: target.model_id().to_owned(),
+                },
+            );
         }
     }
 }

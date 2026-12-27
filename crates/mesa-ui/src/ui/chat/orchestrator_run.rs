@@ -63,6 +63,7 @@ pub fn OrchestratorRunRow(
     if run.status == SectionedRunStatus::Failed && run.sections.is_empty() {
         return rsx! { RunNotStarted { app, stream, run, overlay } };
     }
+    let inline_v3 = run.prompt.trim().is_empty();
     let done = run
         .sections
         .iter()
@@ -89,31 +90,51 @@ pub fn OrchestratorRunRow(
         .map(|(index, section)| (section.id.clone(), index == last, section.clone()))
         .collect();
     rsx! {
-        div { id: "{dom_id}", class: "msg-row user",
-            div { class: "msg-user",
-                div { class: "msg-user-bubble", "{run.prompt}" }
-                PromptCopy { app, stream, prompt: run.prompt.clone() }
+        if !inline_v3 {
+            div { id: "{dom_id}", class: "msg-row user",
+                div { class: "msg-user",
+                    div { class: "msg-user-bubble", "{run.prompt}" }
+                    PromptCopy { app, stream, prompt: run.prompt.clone() }
+                }
             }
         }
-        div { class: "msg-row assistant",
+        div { id: if inline_v3 { "{dom_id}" } else { "" }, class: "msg-row assistant",
             div { class: "msg-assistant orch-run",
-                div { class: "run-head-card",
-                    div { class: "card-band",
-                        Pattern { seed: run.id.clone() }
-                    }
-                    div { class: "run-head-row",
-                        span { class: "run-head-title",
-                            Icon { name: IconName::Layers, size: 18 }
-                            "Orchestrator"
+                if inline_v3 {
+                    div { class: "orch-v3-head",
+                        div { class: "orch-v3-top",
+                            span { class: "orch-v3-title",
+                                Icon { name: IconName::Layers, size: 15 }
+                                "Orchestrator"
+                            }
+                            span { class: "orch-v3-meta",
+                                span { class: "orch-v3-count", "{done}/{total}" }
+                                span { class: "tag", "{status}" }
+                            }
                         }
-                        span { class: "tag", "{status}" }
+                        div { class: "run-rule orch-v3-rule",
+                            div { class: "{rule_class}", style: "width: {percent}%" }
+                        }
                     }
-                    div { class: "run-count",
-                        span { class: "run-count-big", "{done}" }
-                        span { class: "run-count-of", "/{total} steps" }
-                    }
-                    div { class: "run-rule",
-                        div { class: "{rule_class}", style: "width: {percent}%" }
+                } else {
+                    div { class: "run-head-card",
+                        div { class: "card-band",
+                            Pattern { seed: run.id.clone() }
+                        }
+                        div { class: "run-head-row",
+                            span { class: "run-head-title",
+                                Icon { name: IconName::Layers, size: 18 }
+                                "Orchestrator"
+                            }
+                            span { class: "tag", "{status}" }
+                        }
+                        div { class: "run-count",
+                            span { class: "run-count-big", "{done}" }
+                            span { class: "run-count-of", "/{total} steps" }
+                        }
+                        div { class: "run-rule",
+                            div { class: "{rule_class}", style: "width: {percent}%" }
+                        }
                     }
                 }
                 if waiting {
@@ -128,6 +149,8 @@ pub fn OrchestratorRunRow(
                         stream,
                         is_last,
                         awaiting,
+                        inline_v3,
+                        total_steps: total,
                     }
                 }
                 if !merged.is_empty() {
@@ -283,9 +306,16 @@ fn OrchestratorStep(
     stream: Signal<ActiveStreamState>,
     is_last: bool,
     awaiting: bool,
+    inline_v3: bool,
+    total_steps: usize,
 ) -> Element {
     let running = section.status == SectionStatus::Running;
-    let mut open = use_signal(|| running || is_last || section.status == SectionStatus::Failed);
+    let mut open = use_signal(|| {
+        running
+            || is_last
+            || section.status == SectionStatus::Failed
+            || (inline_v3 && total_steps <= 2)
+    });
     let is_review = section.title.starts_with("Review");
     // Only running steps subscribe to the stream signal, so settled steps
     // never re-render per delta.
@@ -299,14 +329,21 @@ fn OrchestratorStep(
         None
     };
     let streaming = live.is_some();
-    // A streaming reviewer emits raw JSON; show a placeholder until it settles.
-    let reviewing = running && is_review;
-    let shown_text = step_visible_text(&section);
-    let empty = live
-        .as_ref()
-        .map_or(section.output.is_empty(), |doc| doc.completed.is_empty());
+    // Legacy Sectioned reviewers emit raw JSON; Orchestrator V3 workers always stream readable text.
+    let reviewing = !inline_v3 && running && is_review;
+    let shown_text = if inline_v3 {
+        visible_run_text(&section.output)
+    } else {
+        step_visible_text(&section)
+    };
+    let empty = live.as_ref().map_or(section.output.is_empty(), |doc| {
+        let tail = doc.tail_view();
+        doc.completed.is_empty() && tail.prose_html.is_empty() && tail.open_fence.is_none()
+    });
     let model = if section.model_id.is_empty() {
         section.provider_id.clone()
+    } else if !section.provider_id.is_empty() && inline_v3 {
+        format!("{} · {}", section.provider_id, section.model_id)
     } else {
         section.model_id.clone()
     };
@@ -321,15 +358,20 @@ fn OrchestratorStep(
                     open.set(!open());
                 },
                 span { class: "orch-state {section.status.as_str()}" }
-                span { class: "section-title", "{section.title}" }
-                if !model.is_empty() {
-                    span { class: "menu-note", "{model}" }
+                div { class: "orch-step-head",
+                    span { class: "section-title", "{section.title}" }
+                    if !model.is_empty() {
+                        span { class: "orch-step-model", "{model}" }
+                    }
+                }
+                span { class: "orch-step-chev",
+                    Icon { name: IconName::ChevronRight, size: 14 }
                 }
             }
             if !section.error.is_empty() {
                 div { class: "notice err", "{section.error}" }
             }
-            div { class: "md",
+            div { class: "md orch-step-body",
                 if reviewing {
                     p { class: "menu-note", "Reviewing…" }
                 } else if let Some(doc) = live {

@@ -16,7 +16,13 @@ impl Session {
                 self.start_run(&session_id, &prompt, &provider_id, &model_id, section_count)
                     .await;
             }
-            ClientBody::CancelSectionedRun { run_id } => self.cancel_run(&run_id).await,
+            ClientBody::CancelSectionedRun { run_id } => {
+                if run_id.starts_with("v3run") {
+                    self.shared.agents().cancel_run(&run_id);
+                } else {
+                    self.cancel_run(&run_id).await;
+                }
+            }
             ClientBody::SetSectionedSettings { settings } => {
                 let settings = settings.normalized();
                 let mcp_changed = self.section.settings.enabled != settings.enabled

@@ -718,13 +718,54 @@
   margin: 12px 0;
 }
 
+.orch-v3-head {
+  margin-bottom: 8px;
+  padding: 12px 14px;
+  border-radius: 20px;
+  background: var(--s1);
+  border: 1px solid var(--line, oklch(0.5 0 0 / 0.14));
+}
+
+.orch-v3-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.orch-v3-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font: var(--t-row);
+  font-weight: 700;
+}
+
+.orch-v3-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.orch-v3-count {
+  color: var(--soft);
+  font: var(--t-sub);
+  font-weight: 600;
+}
+
+.orch-v3-rule {
+  height: 5px;
+}
+
 .orch-step,
 .seat-card,
 .table-synthesis-card {
   margin-bottom: 8px;
-  padding: 0 16px;
-  border-radius: 24px;
+  padding: 0 14px;
+  border-radius: 20px;
   background: var(--s1);
+  min-width: 0;
 }
 
 .table-synthesis-card {
@@ -737,20 +778,64 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 60px;
+  min-height: 54px;
+  padding: 6px 0;
   list-style: none;
   cursor: pointer;
+}
+
+:is(.orch-step, .seat-card) > summary::-webkit-details-marker {
+  display: none;
 }
 
 :is(.orch-step, .seat-card)[open] {
   padding-bottom: 14px;
 }
 
-.section-title {
+.orch-step-head {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.section-title {
+  min-width: 0;
   font: var(--t-row);
+  font-weight: 600;
   overflow-wrap: anywhere;
+}
+
+.orch-step-model {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--soft);
+  font: var(--t-sub);
+}
+
+.orch-step-chev {
+  flex: none;
+  display: inline-flex;
+  color: var(--soft);
+  transition: transform 0.18s ease;
+}
+
+.orch-step[open] > summary .orch-step-chev {
+  transform: rotate(90deg);
+}
+
+.orch-step-body {
+  min-width: 0;
+  max-height: 440px;
+  overflow-x: auto;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  padding-top: 4px;
+  border-top: 1px solid oklch(0.5 0 0 / 0.1);
 }
 
 .orch-step summary .menu-note {

@@ -573,7 +573,12 @@ fn apply_frame(frame: DaemonFrame, stores: &mut Stores) {
             stores.app.write().apply_sectioned_run(run);
         }
         DaemonBody::SectionUpdated { run_id, section } => {
+            let settled = section.status != mesa_proto::SectionStatus::Running;
+            let section_id = section.id.clone();
             stores.app.write().apply_section_update(&run_id, section);
+            if settled {
+                stores.stream.write().by_id.remove(&section_id);
+            }
         }
         DaemonBody::TableRunUpdated(run) => {
             let settled = table_status_settled(run.status);

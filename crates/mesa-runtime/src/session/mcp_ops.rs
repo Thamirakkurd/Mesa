@@ -591,11 +591,33 @@ impl Session {
             crate::agents::AgentAsk::Notice { ok, text } => {
                 self.emit_notice("sections", ok, text).await;
             }
+            crate::agents::AgentAsk::RunUpsert(run) => {
+                self.conv(ConvCmd::UpsertSectionedRun { run: run.clone() });
+                self.emit_run(&run).await;
+            }
+            crate::agents::AgentAsk::SectionUpsert(section) => {
+                self.persist_and_emit_section(section).await;
+            }
+            crate::agents::AgentAsk::SectionDelta {
+                session_id,
+                section_id,
+                text,
+            } => {
+                self.emit(DaemonBody::StreamDelta(mesa_proto::StreamDelta {
+                    session_id,
+                    message_id: section_id,
+                    text_delta: text,
+                    thinking_delta: String::new(),
+                    tool_call: None,
+                }))
+                .await;
+            }
         }
     }
 
     async fn build_agents_runtime_snapshot(&mut self) -> crate::agents::AgentsRuntimeSnapshot {
         let data = self.load_app_data().await;
+        let active_session_id = data.as_ref().and_then(|d| d.active_session_id.clone());
         let active_project_root = data.as_ref().and_then(|d| {
             let pid = d.active_project_id.as_deref()?;
             d.projects
@@ -675,6 +697,7 @@ impl Session {
             Vec::new()
         };
         crate::agents::AgentsRuntimeSnapshot {
+            active_session_id,
             active_project_root,
             workspace_root: self.shared.workspace_root(),
             launcher: self.shared.launcher(),

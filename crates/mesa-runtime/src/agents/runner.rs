@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use mesa_core::MessageRole;
 use mesa_proto::{HarnessId, MessageStatus, ProjectSummary, ThinkingLevel};
-use tokio::sync::mpsc::unbounded_channel;
+use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    AgentsRuntimeSnapshot, DelegateMode, ResolvedTarget, DELEGATE_DEPTH_ENV, DELEGATE_MODE_ENV,
+    AgentAsk, AgentsRuntimeSnapshot, DelegateMode, ResolvedTarget, DELEGATE_DEPTH_ENV,
+    DELEGATE_MODE_ENV,
 };
 use crate::generation::{
     collect_workspace_context, render_workspace_block, run_generation, GenEventKind, GenerationJob,
@@ -176,6 +177,7 @@ pub(crate) async fn run_api_worker(
     worktree_dir: Option<&Path>,
     snap: &AgentsRuntimeSnapshot,
     web_mcp: Arc<WebMcpService>,
+    stream_sink: Option<(UnboundedSender<AgentAsk>, String, String)>,
     cancel: CancellationToken,
 ) -> WorkerTurnOutcome {
     let api_key = snap.api_keys.get(provider_id).cloned().unwrap_or_default();
@@ -304,7 +306,18 @@ pub(crate) async fn run_api_worker(
     let mut error = None;
     while let Some(ev) = ev_rx.recv().await {
         match ev.kind {
-            GenEventKind::Delta { text, .. } => output.push_str(&text),
+            GenEventKind::Delta { text, .. } => {
+                if !text.is_empty() {
+                    if let Some((tx, session_id, section_id)) = &stream_sink {
+                        let _ = tx.send(AgentAsk::SectionDelta {
+                            session_id: session_id.clone(),
+                            section_id: section_id.clone(),
+                            text: text.clone(),
+                        });
+                    }
+                    output.push_str(&text);
+                }
+            }
             GenEventKind::Finished { status, error_text } => {
                 if status == MessageStatus::Error {
                     error = Some(error_text.unwrap_or_else(|| "Worker failed.".to_owned()));
@@ -341,6 +354,7 @@ pub(crate) async fn run_cli_worker(
     resume: Option<String>,
     worktree_dir: Option<&Path>,
     snap: &AgentsRuntimeSnapshot,
+    stream_sink: Option<(UnboundedSender<AgentAsk>, String, String)>,
     cancel: CancellationToken,
 ) -> WorkerTurnOutcome {
     let Some(launcher) = snap.launcher.clone() else {
@@ -408,7 +422,18 @@ pub(crate) async fn run_cli_worker(
     let mut cli_session_id = resume;
     while let Some(ev) = ev_rx.recv().await {
         match ev.kind {
-            GenEventKind::Delta { text, .. } => output.push_str(&text),
+            GenEventKind::Delta { text, .. } => {
+                if !text.is_empty() {
+                    if let Some((tx, session_id, section_id)) = &stream_sink {
+                        let _ = tx.send(AgentAsk::SectionDelta {
+                            session_id: session_id.clone(),
+                            section_id: section_id.clone(),
+                            text: text.clone(),
+                        });
+                    }
+                    output.push_str(&text);
+                }
+            }
             GenEventKind::CliSession(sid) => cli_session_id = Some(sid),
             GenEventKind::Finished { status, error_text } => {
                 if status == MessageStatus::Error {
@@ -437,6 +462,7 @@ mod tests {
 
     fn sample_snap() -> AgentsRuntimeSnapshot {
         AgentsRuntimeSnapshot {
+            active_session_id: Some("ses_1".to_owned()),
             active_project_root: Some("mesa".to_owned()),
             workspace_root: std::path::PathBuf::from("/tmp/ws"),
             launcher: None,
