@@ -231,11 +231,15 @@ pub struct Block {
     /// Stable per-document id (never reused, survives front trimming) used
     /// as the Dioxus key so trimming does not rewrite every block's HTML.
     pub id: u64,
+    /// Raw Markdown source that produced [`Self::html`], kept so per-bubble
+    /// selection opens only the bubble the user long-pressed.
+    pub source: String,
     pub html: String,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TailView {
+    pub raw: String,
     pub prose_html: String,
     pub open_fence: Option<(String, String)>,
 }
@@ -261,9 +265,11 @@ impl StreamingDoc {
             }
             let id = self.next_id;
             self.next_id += 1;
+            let html = render_markdown(&done);
             self.completed.push(Block {
                 id,
-                html: render_markdown(&done),
+                source: done,
+                html,
             });
         }
     }
@@ -278,6 +284,7 @@ impl StreamingDoc {
     pub fn tail_view(&self) -> TailView {
         let (prose, fence) = split_open_fence(&self.tail);
         TailView {
+            raw: self.tail.clone(),
             prose_html: render_markdown(prose),
             open_fence: fence,
         }
@@ -291,9 +298,11 @@ impl StreamingDoc {
         let tail = std::mem::take(&mut self.tail);
         let id = self.next_id;
         self.next_id += 1;
+        let html = render_markdown(&tail);
         self.completed.push(Block {
             id,
-            html: render_markdown(&tail),
+            source: tail,
+            html,
         });
     }
 }

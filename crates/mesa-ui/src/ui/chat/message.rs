@@ -481,18 +481,134 @@ fn bubbles(blocks: &[Block], buckets: &[Vec<ToolCallDelta>]) -> Vec<Said> {
     said
 }
 
+/// Combine the raw Markdown of one rendered `.said` bubble (its settled blocks
+/// plus any streaming tail). When a bubble mixes prose with a `live` card, the
+/// raw `live` HTML/CSS/JS fence is omitted so long-pressing the prose selects
+/// the visible reply; a live-only bubble still falls back to its raw source.
+fn bubble_source(blocks: &[Block], tail: Option<&str>) -> Option<String> {
+    let mut raw = String::new();
+    for block in blocks {
+        append_source_chunk(&mut raw, &block.source);
+    }
+    if let Some(tail) = tail {
+        append_source_chunk(&mut raw, tail);
+    }
+    let stripped = strip_live_fences(&raw);
+    let chosen = if !stripped.trim().is_empty() {
+        stripped
+    } else {
+        raw
+    };
+    mesa_proto::non_blank(chosen.trim())
+}
+
+fn append_source_chunk(out: &mut String, chunk: &str) {
+    if chunk.is_empty() {
+        return;
+    }
+    if !out.is_empty() && !chunk.starts_with('\n') && !out.ends_with("\n\n") {
+        if out.ends_with('\n') {
+            out.push('\n');
+        } else {
+            out.push_str("\n\n");
+        }
+    }
+    out.push_str(chunk);
+}
+
+fn fence_prefix(line: &str) -> Option<(char, usize, &str)> {
+    let spaces = line.bytes().take(3).take_while(|&b| b == b' ').count();
+    let trimmed = &line[spaces..];
+    let ch = trimmed.chars().next()?;
+    if ch != '`' && ch != '~' {
+        return None;
+    }
+    let count = trimmed.chars().take_while(|&c| c == ch).count();
+    if count < 3 {
+        return None;
+    }
+    Some((ch, count, &trimmed[count..]))
+}
+
+/// Remove ` ```live ... ``` ` blocks (and unclosed streaming live fences) while
+/// preserving normal fenced code blocks and surrounding prose verbatim.
+fn strip_live_fences(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut fence: Option<(char, usize, bool)> = None;
+    let mut skip_blank_after_live = false;
+    for segment in raw.split_inclusive('\n') {
+        let body = segment.strip_suffix('\n').unwrap_or(segment);
+        let body = body.strip_suffix('\r').unwrap_or(body);
+        if let Some((fc, flen, is_live)) = fence {
+            if !is_live {
+                out.push_str(segment);
+            }
+            if let Some((ch, count, rest)) = fence_prefix(body) {
+                if ch == fc && count >= flen && rest.trim().is_empty() {
+                    fence = None;
+                    if is_live {
+                        skip_blank_after_live = true;
+                    }
+                }
+            }
+            continue;
+        }
+        if skip_blank_after_live && body.trim().is_empty() {
+            skip_blank_after_live = false;
+            continue;
+        }
+        skip_blank_after_live = false;
+        if let Some((ch, count, info)) = fence_prefix(body) {
+            if ch == '`' && info.contains('`') {
+                out.push_str(segment);
+                continue;
+            }
+            let is_live = live_title(info).is_some();
+            fence = Some((ch, count, is_live));
+            if !is_live {
+                out.push_str(segment);
+            }
+            continue;
+        }
+        out.push_str(segment);
+    }
+    out
+}
+
 /// One bubble below its group of steps. `tail` is the text that is still coming.
 #[component]
-fn Bubble(message_id: String, overlay: Signal<Overlay>, said: Said, children: Element) -> Element {
+fn Bubble(
+    app: Signal<AppModel>,
+    stream: Signal<ActiveStreamState>,
+    message_id: String,
+    overlay: Signal<Overlay>,
+    said: Said,
+    tail: Option<TailView>,
+) -> Element {
+    let bubble_text = bubble_source(&said.blocks, tail.as_ref().map(|t| t.raw.as_str()));
+    let fallback = CopySource::Message(message_id.clone());
     rsx! {
         if !said.after.is_empty() {
             GroupLine { message_id, overlay, calls: said.after }
         }
-        div { class: "said",
+        div {
+            class: "said",
+            oncontextmenu: move |event| {
+                // Long press: isolated selection of this rendered bubble only.
+                event.prevent_default();
+                event.stop_propagation();
+                let source = match &bubble_text {
+                    Some(text) => CopySource::Text(text.clone()),
+                    None => fallback.clone(),
+                };
+                open_source_select(app, stream, &source, "message");
+            },
             for block in said.blocks {
                 div { key: "{block.id}", dangerous_inner_html: "{block.html}" }
             }
-            {children}
+            if let Some(tail) = tail {
+                {render_tail(tail)}
+            }
         }
     }
 }
@@ -562,12 +678,16 @@ fn AssistantBody(
                 for (index, said) in said.into_iter().enumerate() {
                     Bubble {
                         key: "{index}",
+                        app,
+                        stream,
                         message_id: message_id.clone(),
                         overlay,
                         said,
-                        if index == ends_with {
-                            {tail.clone().map(render_tail)}
-                        }
+                        tail: if index == ends_with {
+                            tail.clone()
+                        } else {
+                            None
+                        },
                     }
                 }
                 if show_live {
@@ -583,7 +703,25 @@ fn AssistantBody(
                     GroupLine { message_id: message_id.clone(), overlay, calls: last_calls }
                 }
                 if let Some(tail) = tail.filter(|_| ends_with == usize::MAX) {
-                    div { class: "said", {render_tail(tail)} }
+                    {
+                        let tail_text = bubble_source(&[], Some(tail.raw.as_str()));
+                        let tail_fallback = CopySource::Message(message_id.clone());
+                        rsx! {
+                            div {
+                                class: "said",
+                                oncontextmenu: move |event| {
+                                    event.prevent_default();
+                                    event.stop_propagation();
+                                    let source = match &tail_text {
+                                        Some(text) => CopySource::Text(text.clone()),
+                                        None => tail_fallback.clone(),
+                                    };
+                                    open_source_select(app, stream, &source, "message");
+                                },
+                                {render_tail(tail)}
+                            }
+                        }
+                    }
                 }
             }
             ReplyNotes { app, view: view.clone(), is_last }
@@ -703,6 +841,7 @@ pub(crate) fn render_tail(tail: TailView) -> Element {
     let TailView {
         prose_html,
         mut open_fence,
+        ..
     } = tail;
     let title = open_fence.as_ref().and_then(|(info, _)| live_title(info));
     let title = title.map(str::to_owned);
@@ -743,6 +882,7 @@ mod tests {
     fn a_new_bubble_begins_below_each_group_of_steps() {
         let block = |id| Block {
             id,
+            source: format!("{id}\n\n"),
             html: format!("<p>{id}</p>"),
         };
         let call = || {
@@ -834,5 +974,58 @@ mod tests {
         assert_eq!(group_icon(&[call("read_file")]), IconName::File);
         let mixed = [call("read_file"), call("run_command")];
         assert_eq!(group_icon(&mixed), IconName::Code);
+    }
+
+    #[test]
+    fn bubble_source_isolates_each_assistant_bubble_and_omits_live_html_beside_prose() {
+        use crate::chat::StreamingDoc;
+
+        let mut doc = StreamingDoc::default();
+        doc.push("On it — every single topic will be covered.\n\n");
+        let after_first = doc.completed_len();
+        doc.push("```live Kawa Matrix\n<style>body{color:red}</style><div>hi</div>\n```\n\n");
+        doc.push("2. Existing Kawa Source vs. Fresh MIT Candidate\n\n");
+        doc.push("```rust\nfn keep_me() {}\n```\n");
+        doc.finish();
+
+        let call = || {
+            vec![ToolCallDelta {
+                id: "c1".to_owned(),
+                name: "delegate_tasks".to_owned(),
+                arguments: String::new(),
+                result: Some("ok".to_owned()),
+                failed: false,
+            }]
+        };
+        let mut buckets = vec![Vec::new(); doc.completed_len() + 1];
+        buckets[after_first] = call();
+        let said = bubbles(&doc.completed, &buckets);
+        assert_eq!(said.len(), 2);
+
+        let first = super::bubble_source(&said[0].blocks, None).expect("first bubble");
+        assert_eq!(first, "On it — every single topic will be covered.");
+
+        let second = super::bubble_source(&said[1].blocks, None).expect("second bubble");
+        assert!(
+            !second.contains("On it — every single topic"),
+            "must not bleed earlier bubble: {second}"
+        );
+        assert!(
+            !second.contains("<style>"),
+            "must omit raw live HTML beside prose: {second}"
+        );
+        assert!(second.contains("2. Existing Kawa Source vs. Fresh MIT Candidate"));
+        assert!(second.contains("```rust\nfn keep_me() {}\n```"));
+
+        // A live-only bubble still falls back to its raw source.
+        let mut only_live = StreamingDoc::default();
+        only_live.push("```live Solo\n<div>only</div>\n```\n");
+        only_live.finish();
+        let solo = super::bubble_source(&only_live.completed, None).expect("live fallback");
+        assert!(solo.contains("<div>only</div>"));
+
+        // A streaming tail bubble selects its live tail text.
+        let streaming = super::bubble_source(&[], Some("Streaming final answer…")).expect("tail");
+        assert_eq!(streaming, "Streaming final answer…");
     }
 }

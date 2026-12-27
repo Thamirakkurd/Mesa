@@ -371,16 +371,20 @@ fn OrchestratorStep(
             if !section.error.is_empty() {
                 div { class: "notice err", "{section.error}" }
             }
-            div { class: "md orch-step-body",
-                if reviewing {
-                    p { class: "menu-note", "Reviewing…" }
-                } else if let Some(doc) = live {
-                    {markdown_view(doc, streaming)}
-                } else {
-                    MarkdownText { content: shown_text }
-                }
-                if running && empty && !reviewing {
-                    span { class: "caret" }
+            if running || !shown_text.trim().is_empty() || section.error.is_empty() {
+                div { class: "md orch-step-body",
+                    if reviewing {
+                        p { class: "menu-note", "Reviewing…" }
+                    } else if let Some(doc) = live {
+                        {markdown_view(doc, streaming)}
+                    } else if !shown_text.trim().is_empty() {
+                        MarkdownText { content: shown_text }
+                    } else if !running {
+                        p { class: "menu-note", "No output returned." }
+                    }
+                    if running && empty && !reviewing {
+                        span { class: "caret" }
+                    }
                 }
             }
             if can_copy {

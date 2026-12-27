@@ -320,6 +320,7 @@ impl Session {
             source_label: format!("Table · {table_model}"),
             plan_mode: harness == HarnessId::Claude,
             effort,
+            agy_settings: None,
             pilot: None,
         };
         tokio::spawn(harness::run(run));

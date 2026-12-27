@@ -894,6 +894,7 @@ async fn api_and_cli_tasks_stamp_their_bound_generation_id_on_every_event() {
             source_label: "Claude · opus".to_owned(),
             plan_mode: false,
             effort: None,
+            agy_settings: None,
             pilot: None,
         };
         let handle = tokio::spawn(run_harness(run));

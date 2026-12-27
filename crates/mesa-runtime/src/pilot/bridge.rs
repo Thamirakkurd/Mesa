@@ -17,15 +17,19 @@
 //! `tools/list` or tool request without a valid bridge token proves nothing and
 //! never authorizes anything.
 
+use std::collections::HashMap;
 use std::io::Read as _;
 use std::net::Ipv4Addr;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc::unbounded_channel;
+use tokio_util::sync::CancellationToken;
 
 use super::{mcp::PilotServer, PilotService};
 use crate::agents::{mcp as agents_mcp, AgentsService, DELEGATE_DEPTH_ENV, DELEGATE_MODE_ENV};
@@ -276,7 +280,6 @@ enum BridgeRoute {
     Tasks(crate::own_tasks::DeskLink),
     Kling(String, u32, Arc<KlingService>),
     WebMcp(WebMcpSite, u32, String, Arc<WebMcpService>),
-    Agents(String, u32, Arc<AgentsService>),
 }
 
 /// Serve one guest connection until it closes or goes idle.
@@ -344,13 +347,15 @@ async fn serve_connection(
                 return;
             }
         },
-        BridgeAuth::Agents(chat, depth) => match agents {
-            Some(agents) => BridgeRoute::Agents(chat, depth, agents),
-            None => {
+        BridgeAuth::Agents(chat, depth) => {
+            let Some(agents) = agents else {
                 let _ = write_half.shutdown().await;
                 return;
-            }
-        },
+            };
+            serve_agents_connection(reader, write_half, chat, depth, agents, TASKS_IDLE_TIMEOUT)
+                .await;
+            return;
+        }
         BridgeAuth::Authenticated => BridgeRoute::Pilot,
         BridgeAuth::Run { call, from } => {
             if let Some(programs) = programs {
@@ -363,10 +368,9 @@ async fn serve_connection(
     };
     // A model may think for long before it wants to wake up again.
     let idle = match route {
-        BridgeRoute::Tasks(_)
-        | BridgeRoute::Kling(..)
-        | BridgeRoute::WebMcp(..)
-        | BridgeRoute::Agents(..) => TASKS_IDLE_TIMEOUT,
+        BridgeRoute::Tasks(_) | BridgeRoute::Kling(..) | BridgeRoute::WebMcp(..) => {
+            TASKS_IDLE_TIMEOUT
+        }
         BridgeRoute::Pilot => IDLE_TIMEOUT,
     };
     loop {
@@ -402,9 +406,6 @@ async fn serve_connection(
                     web_mcp_proto::handle_line(line.trim(), *site, svc).await
                 }
             }
-            BridgeRoute::Agents(chat, depth, svc) => {
-                agents_mcp::handle_line(line.trim(), chat, *depth, svc).await
-            }
             BridgeRoute::Pilot => server.handle_line(line.trim()).await,
         };
         let Some(response) = response else {
@@ -419,6 +420,138 @@ async fn serve_connection(
         if write_half.flush().await.is_err() {
             return;
         }
+    }
+}
+
+/// Serve a persistent `mesa-agents` JSON-RPC connection concurrently.
+///
+/// Each JSON-RPC request runs in its own task so a long `check_agents(wait=true)`
+/// or `delegate_tasks(wait=true)` never head-of-line blocks a concurrent or
+/// follow-up `check_agents(wait=false)` / `list_agents` / `discard_agent` call on
+/// the same stdio MCP connection. `notifications/cancelled` cancels the matching
+/// in-flight request's wait without disturbing background workers.
+async fn serve_agents_connection(
+    mut reader: BufReader<OwnedReadHalf>,
+    mut write_half: OwnedWriteHalf,
+    chat: String,
+    depth: u32,
+    svc: Arc<AgentsService>,
+    idle: Duration,
+) {
+    let (out_tx, mut out_rx) = unbounded_channel::<String>();
+    let conn_cancel = CancellationToken::new();
+    let writer_cancel = conn_cancel.clone();
+    let mut writer = tokio::spawn(async move {
+        while let Some(response) = out_rx.recv().await {
+            if write_half.write_all(response.as_bytes()).await.is_err()
+                || write_half.write_all(b"\n").await.is_err()
+                || write_half.flush().await.is_err()
+            {
+                writer_cancel.cancel();
+                return;
+            }
+        }
+        let _ = write_half.shutdown().await;
+    });
+
+    let in_flight: Arc<Mutex<HashMap<String, CancellationToken>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut clean_eof = false;
+    loop {
+        buffer.clear();
+        let read = tokio::select! {
+            biased;
+            _ = conn_cancel.cancelled() => break,
+            res = tokio::time::timeout(idle, reader.read_until(b'\n', &mut buffer)) => res,
+        };
+        match read {
+            Ok(Ok(0)) => {
+                clean_eof = true;
+                break;
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                log::debug!("mesa-pilot agents bridge read failed: {err}");
+                break;
+            }
+            Err(_) => break,
+        }
+        if buffer.len() > MAX_LINE_BYTES {
+            log::warn!("mesa-pilot agents bridge dropped an oversized request");
+            continue;
+        }
+        let line = String::from_utf8_lossy(&buffer).trim().to_owned();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(req) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        let method = req.get("method").and_then(serde_json::Value::as_str);
+        if method == Some("notifications/cancelled") {
+            if let Some(req_id) = req
+                .get("params")
+                .and_then(|p| p.get("requestId"))
+                .filter(|v| !v.is_null())
+            {
+                let key = req_id.to_string();
+                if let Some(tok) = in_flight
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&key)
+                {
+                    tok.cancel();
+                }
+            }
+            continue;
+        }
+        let req_id_key = req
+            .get("id")
+            .filter(|v| !v.is_null())
+            .map(ToString::to_string);
+        let req_cancel = conn_cancel.child_token();
+        if let Some(ref key) = req_id_key {
+            in_flight
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key.clone(), req_cancel.clone());
+        }
+        let chat = chat.clone();
+        let svc = Arc::clone(&svc);
+        let out_tx = out_tx.clone();
+        let in_flight = Arc::clone(&in_flight);
+        tokio::spawn(async move {
+            let response = tokio::select! {
+                biased;
+                _ = req_cancel.cancelled() => None,
+                resp = agents_mcp::handle_line(&line, &chat, depth, &svc) => resp,
+            };
+            if let Some(key) = req_id_key {
+                in_flight
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&key);
+            }
+            if let Some(resp) = response {
+                let _ = out_tx.send(resp);
+            }
+        });
+    }
+    drop(out_tx);
+    if clean_eof {
+        // Give half-closed fast requests a brief grace window to flush before
+        // cancelling any long-running waits from a disconnected client.
+        if tokio::time::timeout(Duration::from_secs(2), &mut writer)
+            .await
+            .is_err()
+        {
+            conn_cancel.cancel();
+            let _ = writer.await;
+        }
+    } else {
+        conn_cancel.cancel();
+        let _ = writer.await;
     }
 }
 
@@ -826,5 +959,95 @@ mod tests {
         assert!(ensure_guest_bridge(&dir, 1234, "").is_err());
         assert!(ensure_guest_bridge(&dir, 0, "tok").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn agents_bridge_dispatches_concurrently_without_head_of_line_blocking() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let pilot = Arc::new(PilotService::new(dir.path(), "com.thamir.mesa"));
+        let transport: Arc<dyn crate::transport::Transport> =
+            Arc::new(crate::transport::RecordingTransport::new());
+        let web_mcp = Arc::new(WebMcpService::new(transport));
+        let agents = Arc::new(AgentsService::new(Arc::clone(&web_mcp)));
+        agents.insert_test_worker("ag_1", "Codex");
+        let (desk, _asks) = DeskPort::new();
+        let port = start_pilot_bridge_full(
+            Arc::clone(&pilot),
+            desk,
+            None,
+            None,
+            Some(web_mcp),
+            Some(Arc::clone(&agents)),
+        )
+        .await
+        .expect("a port");
+
+        // Connect directly over one persistent MCP TCP socket (identical to `mesa-pilot agents`).
+        let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .expect("connect");
+        let (read_half, mut write_half) = stream.into_split();
+        let mut stdout = BufReader::new(read_half);
+
+        let auth = serde_json::json!({
+            BRIDGE_AUTH_KEY: pilot.bridge_token(),
+            AGENTS_KEY: true,
+            KLING_CHAT_KEY: "ses_1",
+            DEPTH_KEY: 0,
+        });
+        write_half
+            .write_all(format!("{auth}\n").as_bytes())
+            .await
+            .expect("auth");
+
+        // 1. Send a blocking check_agents(wait=true, timeout_secs=30) on id 10.
+        let wait_req = r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"check_agents","arguments":{"agent_ids":["ag_1"],"wait":true,"timeout_secs":30}}}"#;
+        // 2. Immediately send a non-blocking check_agents(wait=false) on id 11 over the SAME connection.
+        let poll_req = r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"check_agents","arguments":{"agent_ids":["ag_1"],"wait":false}}}"#;
+        write_half
+            .write_all(format!("{wait_req}\n{poll_req}\n").as_bytes())
+            .await
+            .expect("write requests");
+        write_half.flush().await.expect("flush");
+
+        // id 11 MUST answer immediately instead of blocking behind id 10!
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(2), stdout.read_line(&mut line))
+            .await
+            .expect("check_agents(wait=false) must not block behind check_agents(wait=true)")
+            .expect("read");
+        let resp11: serde_json::Value = serde_json::from_str(&line).expect("json 11");
+        assert_eq!(resp11["id"], 11);
+        let text11 = resp11["result"]["content"][0]["text"].as_str().expect("text");
+        assert!(text11.contains("\"running\""), "{text11}");
+
+        // 3. Cancel id 10 via MCP notifications/cancelled, then finish ag_1 and verify id 12 completes cleanly.
+        let cancel_notif = r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":10,"reason":"client timeout"}}"#;
+        write_half
+            .write_all(format!("{cancel_notif}\n").as_bytes())
+            .await
+            .expect("write cancel");
+        write_half.flush().await.expect("flush");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        agents.finish_test_worker("ag_1", "Final answer from Codex", None);
+
+        let poll2_req = r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"check_agents","arguments":{"agent_ids":["ag_1"],"wait":false}}}"#;
+        write_half
+            .write_all(format!("{poll2_req}\n").as_bytes())
+            .await
+            .expect("write poll2");
+        write_half.flush().await.expect("flush");
+
+        line.clear();
+        tokio::time::timeout(Duration::from_secs(2), stdout.read_line(&mut line))
+            .await
+            .expect("poll2 must respond cleanly")
+            .expect("read");
+        let resp12: serde_json::Value = serde_json::from_str(&line).expect("json 12");
+        // Cancelled id 10 must not emit a stale response ahead of id 12.
+        assert_eq!(resp12["id"], 12);
+        let text12 = resp12["result"]["content"][0]["text"].as_str().expect("text");
+        assert!(text12.contains("Final answer from Codex"), "{text12}");
     }
 }

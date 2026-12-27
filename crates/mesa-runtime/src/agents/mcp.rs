@@ -175,6 +175,7 @@ async fn call_tool(
         }
         "check_agents" => {
             let wait = args.get("wait").and_then(Value::as_bool).unwrap_or(false);
+            let timeout_secs = args.get("timeout_secs").and_then(Value::as_u64);
             let agent_ids: Vec<String> = args
                 .get("agent_ids")
                 .and_then(Value::as_array)
@@ -185,7 +186,7 @@ async fn call_tool(
                         .collect()
                 })
                 .unwrap_or_default();
-            service.check_agents(agent_ids, wait).await?
+            service.check_agents(agent_ids, wait, timeout_secs).await?
         }
         "message_agent" => {
             let agent_id = args
@@ -297,7 +298,7 @@ fn tool_defs() -> Value {
         },
         {
             "name": "check_agents",
-            "description": "Check status, output, and git diff of delegated workers (pass wait=true to block until background workers complete).",
+            "description": "Check status, output, and git diff of delegated workers (pass wait=true to wait up to timeout_secs for background workers to complete; returns cleanly with timed_out=true and still_running if workers take longer).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -309,6 +310,12 @@ fn tool_defs() -> Value {
                     "wait": {
                         "type": "boolean",
                         "description": "Wait until all listed workers finish before returning (default false)."
+                    },
+                    "timeout_secs": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 150,
+                        "description": "Optional max seconds to wait when wait=true (default 120, max 150 so the call returns cleanly before MCP client timeouts)."
                     }
                 },
                 "additionalProperties": false

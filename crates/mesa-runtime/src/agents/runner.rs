@@ -341,6 +341,31 @@ pub(crate) async fn run_api_worker(
     }
 }
 
+/// Session-only `agy --settings` policy for read-only research workers.
+///
+/// `agy --mode=plan` expands `/plan` (asking for `implementation_plan.md`
+/// approval) and runs under `request-review`, which auto-denies headless tool
+/// calls (`command`, `mcp(...)`) with `status: "SUCCESS"` and empty output.
+/// Passing `--dangerously-skip-permissions` alongside an explicit `write_file(*)`
+/// deny rule lets research tools and MCPs execute while blocking file edits.
+const AGY_RESEARCH_SETTINGS: &str = r#"{"permissions":{"deny":["write_file(*)"]}}"#;
+
+/// Resolve `(read_only, permission_mode, agy_settings)` for a delegated CLI worker.
+pub(crate) fn cli_worker_launch_flags(
+    id: HarnessId,
+    mode: DelegateMode,
+) -> (bool, String, Option<String>) {
+    match (id, mode) {
+        (HarnessId::Agy, DelegateMode::Research) => (
+            false,
+            "auto".to_owned(),
+            Some(AGY_RESEARCH_SETTINGS.to_owned()),
+        ),
+        (_, DelegateMode::Research) => (true, "plan".to_owned(), None),
+        (_, DelegateMode::Edit) => (false, "auto".to_owned(), None),
+    }
+}
+
 /// Run one CLI harness delegated worker turn via `harness::run`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_cli_worker(
@@ -383,11 +408,14 @@ pub(crate) async fn run_cli_worker(
     extra_env.push((DELEGATE_DEPTH_ENV.to_owned(), "1".to_owned()));
     extra_env.push((DELEGATE_MODE_ENV.to_owned(), mode.as_str().to_owned()));
 
-    let read_only = mode == DelegateMode::Research;
-    let permission_mode = if read_only {
-        "plan".to_owned()
+    let (read_only, permission_mode, agy_settings) = cli_worker_launch_flags(id, mode);
+    let effective_prompt = if resume.is_none() && mode == DelegateMode::Research {
+        format!(
+            "[Orchestrator V3 · {role_label} · read-only research mode: inspect and research only; \
+             do not modify, create, or delete files. Return a concise, factual, directly usable answer for the Coordinator.]\n\n{prompt}"
+        )
     } else {
-        "auto".to_owned()
+        prompt.to_owned()
     };
 
     let (ev_tx, mut ev_rx) = unbounded_channel();
@@ -400,7 +428,7 @@ pub(crate) async fn run_cli_worker(
         launcher,
         workspace: Some(snap.workspace_root.clone()),
         guest_cwd,
-        prompt: prompt.to_owned(),
+        prompt: effective_prompt,
         model: model_id.to_owned(),
         permission_mode,
         read_only,
@@ -413,6 +441,7 @@ pub(crate) async fn run_cli_worker(
         source_label: format!("Orchestrator · {role_label}"),
         plan_mode: read_only && id == HarnessId::Claude,
         effort: None,
+        agy_settings,
         pilot: None,
     };
     tokio::spawn(harness::run(run));
@@ -530,5 +559,31 @@ mod tests {
         let snap = sample_snap();
         assert!(resolve_target("anthropic", None, &snap).is_err());
         assert!(resolve_target("claude", None, &snap).is_err());
+    }
+
+    #[test]
+    fn agy_research_worker_skips_plan_mode_and_denies_file_writes() {
+        let (ro, mode, settings) = cli_worker_launch_flags(HarnessId::Agy, DelegateMode::Research);
+        assert!(!ro);
+        assert_eq!(mode, "auto");
+        assert!(settings
+            .as_deref()
+            .is_some_and(|s| s.contains("write_file(*)")));
+
+        // Other CLI harnesses keep read-only plan mode for research.
+        for harness in [HarnessId::Claude, HarnessId::Codex, HarnessId::Deepseek] {
+            let (ro, mode, settings) = cli_worker_launch_flags(harness, DelegateMode::Research);
+            assert!(ro, "{harness:?}");
+            assert_eq!(mode, "plan", "{harness:?}");
+            assert!(settings.is_none(), "{harness:?}");
+        }
+
+        // Edit mode always runs auto with no write deny rule.
+        for harness in HarnessId::ALL {
+            let (ro, mode, settings) = cli_worker_launch_flags(harness, DelegateMode::Edit);
+            assert!(!ro, "{harness:?}");
+            assert_eq!(mode, "auto", "{harness:?}");
+            assert!(settings.is_none(), "{harness:?}");
+        }
     }
 }

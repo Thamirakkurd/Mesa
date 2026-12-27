@@ -923,6 +923,7 @@ impl PlannerModel for CliPlannerModel {
                 source_label: format!("Assistant · {}", self.label()),
                 plan_mode: false,
                 effort: None,
+                agy_settings: None,
                 pilot: self.pilot.clone(),
             };
             let handle = tokio::spawn(harness::run(run));

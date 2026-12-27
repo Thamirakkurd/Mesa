@@ -54,6 +54,7 @@ fn begun(mode: &str, resume: Option<&str>) -> CodexParser {
         source_label: String::new(),
         plan_mode: false,
         effort: None,
+        agy_settings: None,
         pilot: None,
     };
     let mut parser = CodexParser::new(&run);

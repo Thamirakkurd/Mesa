@@ -231,6 +231,10 @@ pub struct HarnessRun {
     pub plan_mode: bool,
     /// Optional CLI reasoning effort (`--effort <level>` on Claude Code).
     pub effort: Option<String>,
+    /// Optional inline JSON passed via `--settings` on `agy` runs (session-only,
+    /// never persisted to disk, e.g. denying `write_file(*)` for headless research
+    /// workers while keeping `--dangerously-skip-permissions`).
+    pub agy_settings: Option<String>,
     /// The pilot service the run was registered with, when it is Pilot-capable.
     /// A guest launch asks it for a per-attempt launch token (see
     /// [`StartGate`]); `None` runs never carry one.
@@ -646,13 +650,25 @@ fn command(run: &HarnessRun, kind: LaunchKind<'_>, over_stdin: bool) -> Result<C
         && super::permissions::effective_perm_mode(&run.permission_mode, run.read_only)
             == Some(PermMode::Auto);
     let args = match run.id {
-        HarnessId::Agy => agy_args(
-            (!over_stdin).then_some(run.prompt.as_str()),
-            &run.model,
-            &run.permission_mode,
-            run.read_only,
-            run.resume.as_deref(),
-        ),
+        HarnessId::Agy => {
+            let mut args = agy_args(
+                (!over_stdin).then_some(run.prompt.as_str()),
+                &run.model,
+                &run.permission_mode,
+                run.read_only,
+                run.resume.as_deref(),
+            );
+            if let Some(settings) = run
+                .agy_settings
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                args.push("--settings".to_owned());
+                args.push(settings.to_owned());
+            }
+            args
+        }
         HarnessId::Claude => {
             let mut args = claude_args(
                 &run.model,

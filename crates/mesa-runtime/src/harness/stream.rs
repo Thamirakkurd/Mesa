@@ -578,6 +578,8 @@ pub struct AgyParser {
     streamed: bool,
     last_text_step: Option<u64>,
     last_thought_step: Option<u64>,
+    saw_tool_error: bool,
+    text_after_tool_error: bool,
     tools: HashMap<u64, (String, String)>,
     /// It counts the tokens of all answers since it was started.
     counted: Usage,
@@ -651,6 +653,9 @@ impl AgyParser {
                         text
                     };
                     self.streamed = true;
+                    if self.saw_tool_error {
+                        self.text_after_tool_error = true;
+                    }
                     self.last_text_step = step_index;
                     out.push(HarnessEvent::Text(chunk));
                 }
@@ -724,6 +729,8 @@ impl AgyParser {
         );
         if err.is_some() || state.eq_ignore_ascii_case("ERROR") {
             let msg = err.unwrap_or_else(|| "Tool failed".to_owned());
+            self.saw_tool_error = true;
+            self.text_after_tool_error = false;
             out.push(HarnessEvent::ToolCall(ToolCallDelta {
                 id,
                 name,
@@ -774,17 +781,36 @@ impl AgyParser {
         let new_tokens = all - self.counted;
         self.counted = all;
         if status.eq_ignore_ascii_case("SUCCESS") {
-            if !self.streamed {
-                if let Some(response) = string(result, "response") {
-                    out.push(HarnessEvent::Text(response));
+            let response = string(result, "response");
+            let denied = agy_denied_actions(result);
+            let has_output = self.streamed || response.is_some();
+            // `agy -p` auto-denies unapproved tools in headless mode and still
+            // emits `status: "SUCCESS"` with `denied_actions` (either empty
+            // output or truncated right after the initial narration). Surface
+            // that as an error instead of a silent empty completion.
+            let aborted_by_denial = !denied.is_empty()
+                && (!has_output || (self.saw_tool_error && !self.text_after_tool_error));
+            if aborted_by_denial {
+                let msg = format!(
+                    "agy stopped because headless mode denied permission for: {}.",
+                    denied.join(", ")
+                );
+                out.extend(terminal(msg, true, new_tokens));
+            } else {
+                if !self.streamed {
+                    if let Some(response) = response {
+                        out.push(HarnessEvent::Text(response));
+                    }
                 }
+                out.extend(terminal(String::new(), false, new_tokens));
             }
-            out.extend(terminal(String::new(), false, new_tokens));
         } else {
             out.extend(terminal(agy_error_text(result, &status), true, new_tokens));
         }
         // The next answer of this process begins.
         self.streamed = false;
+        self.saw_tool_error = false;
+        self.text_after_tool_error = false;
         out
     }
 }
@@ -845,6 +871,30 @@ impl AgyCall {
             }),
         }
     }
+}
+
+/// Extract human-readable descriptions from `agy`'s `result.denied_actions`.
+fn agy_denied_actions(result: &Value) -> Vec<String> {
+    result
+        .get("denied_actions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| match item {
+            Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+            Value::Object(_) => {
+                let display = string(item, "display_name");
+                let action = string(item, "action");
+                match (display, action) {
+                    (Some(d), Some(a)) if !d.eq_ignore_ascii_case(&a) => Some(format!("{d} ({a})")),
+                    (Some(d), _) => Some(d),
+                    (None, Some(a)) => Some(a),
+                    (None, None) => None,
+                }
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// Prefer an explicit error, then a nested `error.message`, then the response.
@@ -1570,5 +1620,59 @@ mod tests {
         assert!(is_auth_error("HTTP 401 unauthorized"));
         assert!(is_auth_error("oauth token expired"));
         assert!(!is_auth_error("disk full"));
+    }
+
+    #[test]
+    fn agy_denied_actions_with_empty_or_truncated_output_report_error() {
+        // Exact headless denial shape from agy 1.6.4: status=SUCCESS, response="", denied_actions=[...]
+        let mut parser = AgyParser::default();
+        let empty_denied = events(
+            &mut parser,
+            &[
+                r#"{"event":"step_update","step_update":{"step_index":10,"state":"ERROR","step_type":"tool","tool_name":"run_command","tool_info":{"error":{"type":"TOOL_ERROR","message":"user denied permission"}}}}"#,
+                r#"{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"","denied_actions":[{"action":"command","display_name":"Bash"}]}}"#,
+            ],
+        );
+        assert!(
+            empty_denied.iter().any(|ev| matches!(
+                ev,
+                HarnessEvent::Error(msg) if msg.contains("Bash (command)")
+            )),
+            "expected Error for empty denied_actions result, got {empty_denied:?}"
+        );
+        assert!(
+            !empty_denied.contains(&HarnessEvent::Done),
+            "must not emit Done on denied_actions abort"
+        );
+
+        // Initial narration streamed before a denied tool call also reports Error instead of Done.
+        let mut parser = AgyParser::default();
+        let narration_then_denied = events(
+            &mut parser,
+            &[
+                r#"{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Let me check that."}}"#,
+                r#"{"event":"step_update","step_update":{"step_index":2,"state":"ERROR","step_type":"tool","tool_name":"run_command","error_message":"denied"}}"#,
+                r#"{"event":"result","result":{"conversation_id":"c-2","status":"SUCCESS","response":"Let me check that.","denied_actions":[{"action":"command","display_name":"Bash"}]}}"#,
+            ],
+        );
+        assert!(
+            narration_then_denied.iter().any(|ev| matches!(
+                ev,
+                HarnessEvent::Error(msg) if msg.contains("Bash (command)")
+            )),
+            "expected Error when aborted right after tool denial: {narration_then_denied:?}"
+        );
+
+        // If the model actually produced a follow-up answer after the denial, it still completes cleanly.
+        let mut parser = AgyParser::default();
+        let recovered = events(
+            &mut parser,
+            &[
+                r#"{"event":"step_update","step_update":{"step_index":2,"state":"ERROR","step_type":"tool","tool_name":"run_command","error_message":"denied"}}"#,
+                r#"{"event":"step_update","step_update":{"step_index":3,"state":"ACTIVE","step_type":"agent_response","text_delta":"Here is the answer without running bash."}}"#,
+                r#"{"event":"result","result":{"conversation_id":"c-3","status":"SUCCESS","response":"Here is the answer without running bash.","denied_actions":[{"action":"command","display_name":"Bash"}]}}"#,
+            ],
+        );
+        assert!(recovered.contains(&HarnessEvent::Done), "{recovered:?}");
     }
 }

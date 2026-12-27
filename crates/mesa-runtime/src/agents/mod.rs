@@ -15,6 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use mesa_core::{new_id, now_ms};
 use mesa_proto::{
@@ -49,6 +50,13 @@ const MAX_OUTPUT_CHARS: usize = 24_000;
 
 /// Maximum diff preview characters returned to the Coordinator after an edit worker finishes.
 const MAX_DIFF_PREVIEW_CHARS: usize = 12_000;
+
+/// Default wait budget for `wait=true` delegation/check calls so the MCP tool
+/// always returns cleanly before a CLI harness's ~3-minute tool timeout.
+const DEFAULT_WAIT_TIMEOUT_SECS: u64 = 120;
+
+/// Hard upper bound for caller-supplied `timeout_secs` on `check_agents`.
+const MAX_WAIT_TIMEOUT_SECS: u64 = 150;
 
 /// Delegation execution mode for one worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -652,7 +660,6 @@ impl AgentsService {
         let run_created_at = now_ms();
 
         let mut spawned_ids = Vec::with_capacity(prepared.len());
-        let mut notifies = Vec::with_capacity(prepared.len());
         let mut initial_sections = Vec::with_capacity(prepared.len());
         let mut jobs_to_spawn = Vec::with_capacity(prepared.len());
 
@@ -729,7 +736,6 @@ impl AgentsService {
                 .insert(agent_id.clone(), worker);
 
             spawned_ids.push(agent_id.clone());
-            notifies.push((agent_id.clone(), Arc::clone(&done_notify)));
             jobs_to_spawn.push((
                 agent_id,
                 section_id,
@@ -790,50 +796,94 @@ impl AgentsService {
             });
         }
 
-        if wait {
-            for (agent_id, notify) in notifies {
-                self.wait_for_worker(&agent_id, &notify).await;
-            }
-        }
+        let finished = if wait {
+            self.wait_for_workers(&spawned_ids, Duration::from_secs(DEFAULT_WAIT_TIMEOUT_SECS))
+                .await
+        } else {
+            false
+        };
 
         let results = self.snapshot_workers(&spawned_ids);
-        Ok(json!({
+        let still_running = running_ids_from(&results);
+        let timed_out = wait && !finished && !still_running.is_empty();
+        let mut payload = json!({
             "waited": wait,
+            "timed_out": timed_out,
+            "still_running": still_running,
             "agents": results,
-        }))
+        });
+        if timed_out {
+            if let Some(map) = payload.as_object_mut() {
+                map.insert(
+                    "hint".to_owned(),
+                    json!("Some workers are still running in the background. Call check_agents(wait=true) to continue waiting or check_agents(wait=false) to inspect status without blocking."),
+                );
+            }
+        }
+        Ok(payload)
     }
 
-    /// Check status and outputs of specific or all delegated workers, optionally waiting.
-    pub async fn check_agents(&self, agent_ids: Vec<String>, wait: bool) -> Result<Value, String> {
-        let targets: Vec<(String, Arc<Notify>)> = {
+    /// Check status and outputs of specific or all delegated workers, optionally waiting
+    /// up to `timeout_secs` (default 120s, max 150s) so the MCP call never hits client timeouts.
+    pub async fn check_agents(
+        &self,
+        agent_ids: Vec<String>,
+        wait: bool,
+        timeout_secs: Option<u64>,
+    ) -> Result<Value, String> {
+        let ids: Vec<String> = {
             let map = self.workers.lock().unwrap_or_else(PoisonError::into_inner);
             if agent_ids.is_empty() {
-                map.values()
-                    .map(|w| (w.id.clone(), Arc::clone(&w.done_notify)))
-                    .collect()
+                let mut rows: Vec<(u64, String)> = map
+                    .values()
+                    .map(|w| (w.started_at_ms, w.id.clone()))
+                    .collect();
+                rows.sort();
+                rows.into_iter().map(|(_, id)| id).collect()
             } else {
                 agent_ids
                     .iter()
-                    .filter_map(|id| {
-                        map.get(id)
-                            .map(|w| (w.id.clone(), Arc::clone(&w.done_notify)))
-                    })
+                    .filter(|id| map.contains_key(id.as_str()))
+                    .cloned()
                     .collect()
             }
         };
-        if targets.is_empty() {
-            return Ok(json!({ "agents": [] }));
+        if ids.is_empty() {
+            return Ok(json!({
+                "waited": wait,
+                "timed_out": false,
+                "still_running": [],
+                "agents": [],
+            }));
         }
-        if wait {
-            for (id, notify) in &targets {
-                self.wait_for_worker(id, notify).await;
+        let finished = if wait {
+            let limit = Duration::from_secs(
+                timeout_secs
+                    .unwrap_or(DEFAULT_WAIT_TIMEOUT_SECS)
+                    .clamp(1, MAX_WAIT_TIMEOUT_SECS),
+            );
+            self.wait_for_workers(&ids, limit).await
+        } else {
+            false
+        };
+        let results = self.snapshot_workers(&ids);
+        let still_running = running_ids_from(&results);
+        let timed_out = wait && !finished && !still_running.is_empty();
+        let mut payload = json!({
+            "waited": wait,
+            "timed_out": timed_out,
+            "still_running": still_running,
+            "agents": results,
+        });
+        if timed_out {
+            if let Some(map) = payload.as_object_mut() {
+                map.insert(
+                    "hint".to_owned(),
+                    json!("Some workers are still running. Call check_agents(wait=true) again to continue waiting, or check_agents(wait=false) to inspect status without blocking."),
+                );
             }
         }
-        let ids: Vec<String> = targets.into_iter().map(|(id, _)| id).collect();
-        Ok(json!({
-            "waited": wait,
-            "agents": self.snapshot_workers(&ids),
-        }))
+        Ok(payload)
     }
 
     /// Send a follow-up message to an existing worker, preserving its conversation & worktree.
@@ -850,6 +900,7 @@ impl AgentsService {
         let snap = Arc::new(self.runtime_snapshot().await?);
         let (
             run_id,
+            section_id,
             effective_session_id,
             target,
             role_label,
@@ -858,7 +909,6 @@ impl AgentsService {
             cli_session_id,
             worktree_dir,
             cancel,
-            notify,
         ) = {
             let mut map = self.workers.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(worker) = map.get_mut(agent_id) else {
@@ -881,10 +931,14 @@ impl AgentsService {
             let follow_seq = self.next_id.fetch_add(1, Ordering::Relaxed);
             worker.section_id = format!("{}:{agent_id}:f{follow_seq}", worker.run_id);
             worker.status = WorkerStatus::Running;
+            worker.output.clear();
+            worker.diff_stat.clear();
+            worker.diff_preview.clear();
             worker.error = None;
             worker.finished_at_ms = None;
             worker.cancel = CancellationToken::new();
-            worker.done_notify = Arc::new(Notify::new());
+            // Keep the existing `done_notify` instance so any concurrent waiter
+            // observing this worker can never be stranded on a replaced handle.
             let sess = if worker.chat_session_id.is_empty() {
                 if chat_session_id.trim().is_empty() {
                     snap.active_session_id.clone().unwrap_or_default()
@@ -896,6 +950,7 @@ impl AgentsService {
             };
             (
                 worker.run_id.clone(),
+                worker.section_id.clone(),
                 sess,
                 worker.target.clone(),
                 worker.role_label.clone(),
@@ -904,16 +959,8 @@ impl AgentsService {
                 worker.cli_session_id.clone(),
                 worker.worktree_dir.clone(),
                 worker.cancel.clone(),
-                Arc::clone(&worker.done_notify),
             )
         };
-        let section_id = self
-            .workers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(agent_id)
-            .map(|w| w.section_id.clone())
-            .unwrap_or_else(|| format!("{run_id}:{agent_id}:followup"));
         let follow_title = format!("{role_label} · Follow-up");
         if !effective_session_id.is_empty() {
             self.sync_v3_section(
@@ -954,11 +1001,30 @@ impl AgentsService {
             .await;
         });
 
-        if wait {
-            self.wait_for_worker(agent_id, &notify).await;
+        let finished = if wait {
+            self.wait_for_workers(
+                &[agent_id.to_owned()],
+                Duration::from_secs(DEFAULT_WAIT_TIMEOUT_SECS),
+            )
+            .await
+        } else {
+            false
+        };
+        let mut result = self
+            .snapshot_workers(&[agent_id.to_owned()])
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| json!({}));
+        if wait && !finished && result.get("status").and_then(Value::as_str) == Some("running") {
+            if let Some(map) = result.as_object_mut() {
+                map.insert("timed_out".to_owned(), json!(true));
+                map.insert(
+                    "hint".to_owned(),
+                    json!("Worker is still running in the background. Call check_agents(wait=true) to collect its reply."),
+                );
+            }
         }
-        let results = self.snapshot_workers(&[agent_id.to_owned()]);
-        Ok(results.into_iter().next().unwrap_or_else(|| json!({})))
+        Ok(result)
     }
 
     /// Automatically merge a completed `edit` worker's worktree branch into the main checkout.
@@ -1136,9 +1202,30 @@ impl AgentsService {
         }
     }
 
-    async fn wait_for_worker(&self, agent_id: &str, notify: &Arc<Notify>) {
+    async fn wait_for_workers(&self, ids: &[String], limit: Duration) -> bool {
+        let wait_all = async {
+            for id in ids {
+                self.wait_for_worker(id).await;
+            }
+        };
+        tokio::time::timeout(limit, wait_all).await.is_ok()
+    }
+
+    async fn wait_for_worker(&self, agent_id: &str) {
         loop {
+            let notify = {
+                let map = self.workers.lock().unwrap_or_else(PoisonError::into_inner);
+                match map.get(agent_id) {
+                    Some(w) if !w.status.is_terminal() => Arc::clone(&w.done_notify),
+                    _ => return,
+                }
+            };
             let notified = notify.notified();
+            tokio::pin!(notified);
+            // Register in `Notify`'s waiter queue BEFORE re-checking terminal
+            // status under lock so a concurrent `notify_waiters()` can never
+            // be missed.
+            notified.as_mut().enable();
             let done = self
                 .workers
                 .lock()
@@ -1266,11 +1353,18 @@ impl AgentsService {
             }
         }
 
+        let outcome_error = resolve_worker_error(
+            cancel.is_cancelled(),
+            outcome.error,
+            &outcome.output,
+            commit_sha.is_some(),
+        );
+
         let (final_status, display_output, final_error) = {
             let mut map = self.workers.lock().unwrap_or_else(PoisonError::into_inner);
             let mut status_out = WorkerStatus::Completed;
             let mut body_out = truncate_chars(&outcome.output, MAX_OUTPUT_CHARS);
-            let err_out = outcome.error.clone().unwrap_or_default();
+            let err_out = outcome_error.clone().unwrap_or_default();
             if mode == DelegateMode::Edit && !diff_preview.is_empty() {
                 if !body_out.is_empty() {
                     body_out.push_str("\n\n");
@@ -1284,7 +1378,7 @@ impl AgentsService {
                 if worker.status != WorkerStatus::Discarded {
                     worker.status = if cancel.is_cancelled() {
                         WorkerStatus::Cancelled
-                    } else if outcome.error.is_some() {
+                    } else if outcome_error.is_some() {
                         WorkerStatus::Failed
                     } else {
                         WorkerStatus::Completed
@@ -1292,7 +1386,7 @@ impl AgentsService {
                 }
                 status_out = worker.status;
                 worker.output = truncate_chars(&outcome.output, MAX_OUTPUT_CHARS);
-                worker.error = outcome.error;
+                worker.error = outcome_error;
                 worker.turns = outcome.turns;
                 if outcome.cli_session_id.is_some() {
                     worker.cli_session_id = outcome.cli_session_id;
@@ -1337,9 +1431,173 @@ impl AgentsService {
     }
 }
 
+/// Turn a silent empty completion (no error, no text output, no git commit)
+/// into an explicit failure so Orchestrator V3 never shows a green card with a
+/// blank body or returns `status: "completed"` without an `output` field.
+fn resolve_worker_error(
+    cancelled: bool,
+    error: Option<String>,
+    output: &str,
+    has_commit: bool,
+) -> Option<String> {
+    if !cancelled && error.is_none() && output.trim().is_empty() && !has_commit {
+        Some("Worker completed without returning any output.".to_owned())
+    } else {
+        error
+    }
+}
+
+fn running_ids_from(results: &[Value]) -> Vec<String> {
+    results
+        .iter()
+        .filter(|w| w.get("status").and_then(Value::as_str) == Some("running"))
+        .filter_map(|w| w.get("agent_id").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect()
+}
+
 fn truncate_chars(text: &str, max_chars: usize) -> String {
     match text.char_indices().nth(max_chars) {
         Some((cut, _)) => format!("{}…\n[truncated]", &text[..cut]),
         None => text.to_owned(),
+    }
+}
+
+#[cfg(test)]
+impl AgentsService {
+    /// Insert a synthetic running worker for unit/bridge concurrency tests.
+    pub(crate) fn insert_test_worker(&self, id: &str, role: &str) {
+        let worker = AgentWorker {
+            id: id.to_owned(),
+            chat_session_id: "ses_test".to_owned(),
+            run_id: "v3run_test".to_owned(),
+            section_id: format!("v3run_test:{id}"),
+            role_label: role.to_owned(),
+            target: ResolvedTarget::Harness {
+                id: HarnessId::Codex,
+                provider_id: "cli-codex".to_owned(),
+                model_id: "gpt-6.3-astra-high".to_owned(),
+            },
+            mode: DelegateMode::Research,
+            status: WorkerStatus::Running,
+            repo_dir: None,
+            worktree_dir: None,
+            branch: None,
+            turns: Vec::new(),
+            cli_session_id: None,
+            output: String::new(),
+            diff_stat: String::new(),
+            diff_preview: String::new(),
+            commit_sha: None,
+            error: None,
+            started_at_ms: now_ms(),
+            finished_at_ms: None,
+            cancel: CancellationToken::new(),
+            done_notify: Arc::new(Notify::new()),
+        };
+        self.workers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id.to_owned(), worker);
+    }
+
+    /// Complete a synthetic test worker and wake waiters.
+    pub(crate) fn finish_test_worker(&self, id: &str, output: &str, error: Option<&str>) {
+        let mut map = self.workers.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(worker) = map.get_mut(id) {
+            let resolved_error =
+                resolve_worker_error(false, error.map(str::to_owned), output, false);
+            worker.status = if resolved_error.is_some() {
+                WorkerStatus::Failed
+            } else {
+                WorkerStatus::Completed
+            };
+            worker.output = output.to_owned();
+            worker.error = resolved_error;
+            worker.finished_at_ms = Some(now_ms());
+            worker.done_notify.notify_waiters();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::RecordingTransport;
+
+    fn test_service() -> Arc<AgentsService> {
+        let transport: Arc<dyn crate::transport::Transport> = Arc::new(RecordingTransport::new());
+        let web_mcp = Arc::new(WebMcpService::new(transport));
+        Arc::new(AgentsService::new(web_mcp))
+    }
+
+    #[tokio::test]
+    async fn wait_for_worker_never_misses_concurrent_completion_wakeup() {
+        let svc = test_service();
+        for round in 0..200 {
+            let id = format!("ag_race_{round}");
+            svc.insert_test_worker(&id, "Codex");
+            let svc_done = Arc::clone(&svc);
+            let id_done = id.clone();
+            let finisher = tokio::spawn(async move {
+                tokio::task::yield_now().await;
+                svc_done.finish_test_worker(&id_done, "done", None);
+            });
+            let res = tokio::time::timeout(
+                Duration::from_secs(2),
+                svc.check_agents(vec![id.clone()], true, Some(5)),
+            )
+            .await
+            .expect("wait must never deadlock on Notify race")
+            .expect("check_agents ok");
+            finisher.await.expect("finisher");
+            assert_eq!(res["timed_out"], false);
+            assert_eq!(res["agents"][0]["status"], "completed");
+            assert_eq!(res["agents"][0]["output"], "done");
+        }
+    }
+
+    #[tokio::test]
+    async fn check_agents_returns_cleanly_on_wait_timeout_while_worker_runs() {
+        let svc = test_service();
+        svc.insert_test_worker("ag_1", "Codex");
+
+        let res = tokio::time::timeout(
+            Duration::from_secs(3),
+            svc.check_agents(vec!["ag_1".to_owned()], true, Some(1)),
+        )
+        .await
+        .expect("bounded timeout must return well before client timeout")
+        .expect("ok");
+        assert_eq!(res["waited"], true);
+        assert_eq!(res["timed_out"], true);
+        assert_eq!(res["still_running"], json!(["ag_1"]));
+        assert!(res["hint"].as_str().is_some_and(|h| h.contains("check_agents")));
+        assert_eq!(res["agents"][0]["status"], "running");
+
+        // Follow-up non-blocking check returns immediately.
+        let poll = svc
+            .check_agents(vec!["ag_1".to_owned()], false, None)
+            .await
+            .expect("poll ok");
+        assert_eq!(poll["waited"], false);
+        assert_eq!(poll["timed_out"], false);
+        assert_eq!(poll["agents"][0]["status"], "running");
+
+        // Empty output without error is treated as failed with an explicit error message.
+        svc.finish_test_worker("ag_1", "", None);
+        let done = svc
+            .check_agents(vec!["ag_1".to_owned()], false, None)
+            .await
+            .expect("done ok");
+        assert_eq!(done["agents"][0]["status"], "failed");
+        assert!(done["agents"][0]["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("without returning any output")));
+
+        // An edit worker that made a commit with empty prose is still allowed to succeed.
+        assert!(resolve_worker_error(false, None, "", true).is_none());
+        // A cancelled worker keeps its cancellation status rather than an empty-output error.
+        assert!(resolve_worker_error(true, None, "", false).is_none());
     }
 }

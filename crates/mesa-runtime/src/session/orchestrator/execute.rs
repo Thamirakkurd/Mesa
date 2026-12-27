@@ -1064,6 +1064,7 @@ impl Session {
             source_label: format!("Orchestrator · {}", job.row.title),
             plan_mode: stage_plan,
             effort,
+            agy_settings: None,
             pilot: pilot_registered.then(|| self.shared.pilot()),
         };
         tokio::spawn(run_harness(run));
