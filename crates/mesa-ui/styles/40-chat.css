@@ -184,6 +184,11 @@
   user-select: none;
 }
 
+/* Only for the moment of "Select all" (`selectAllOfBox` in mesa-bridge.js). */
+[data-select-all] {
+  -webkit-user-modify: read-write;
+}
+
 .chat-scroller ::selection {
   background: color-mix(in oklch, var(--p) 32%, transparent);
 }

@@ -156,6 +156,30 @@ impl AppModel {
             .find(|group| group.variants.iter().any(|variant| variant.slug == slug))
     }
 
+    /// What people call a service: "Claude Code" for `cli-claude`, "Google" for `google`.
+    pub fn provider_name(&self, id: &str) -> String {
+        if let Some(cli) = HarnessId::of_provider(id) {
+            return cli.name().to_owned();
+        }
+        let known = match id {
+            "anthropic" => "Anthropic",
+            "google" => "Google",
+            "openai" => "OpenAI",
+            _ => "",
+        };
+        let of_provider = |info: &&ProviderInfo| info.config.provider_id == id;
+        let info = self.providers.iter().find(of_provider);
+        let given = info.map_or("", |info| info.config.display_name.as_str());
+        let name = [known, given, id].into_iter().find(|name| !name.is_empty());
+        name.unwrap_or_default().to_owned()
+    }
+
+    /// Several of them in one line.
+    pub fn provider_names(&self, ids: &[String]) -> String {
+        let names: Vec<String> = ids.iter().map(|id| self.provider_name(id)).collect();
+        names.join(", ")
+    }
+
     /// The name of a model of an API service, as people read it.
     pub fn model_name(&self, provider_id: &str, model_id: &str) -> String {
         let of_provider = |info: &&ProviderInfo| info.config.provider_id == provider_id;
@@ -325,6 +349,22 @@ mod tests {
             provider_id: provider_id.to_owned(),
             model_id: model_id.to_owned(),
         };
+    }
+
+    #[test]
+    fn services_have_the_names_people_know() {
+        let mut own = provider("custom-1", "m", true);
+        own.config.display_name = "My server".to_owned();
+        let app = AppModel {
+            providers: vec![own],
+            ..AppModel::default()
+        };
+        let ids = ["cli-claude", "google", "custom-1", "something"].map(str::to_owned);
+        assert_eq!(
+            app.provider_names(&ids),
+            "Claude Code, Google, My server, something"
+        );
+        assert_eq!(app.provider_names(&[]), "");
     }
 
     #[test]

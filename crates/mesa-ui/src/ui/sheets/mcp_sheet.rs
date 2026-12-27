@@ -524,6 +524,7 @@ fn AgentsMcpRow(
                             });
                         },
                     }
+                    if enabled { "Enabled" } else { "Disabled" }
                 }
             }
             p { class: "mcp-sub",

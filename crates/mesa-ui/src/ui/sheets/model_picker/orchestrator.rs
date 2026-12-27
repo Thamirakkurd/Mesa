@@ -274,7 +274,7 @@ fn parallel_row(app: Signal<AppModel>, settings: &SectionedSettings) -> Element 
     rsx! {
         StepRow {
             label: "Max parallel workers".to_owned(),
-            sub: "Up to 4 API workers or 2 CLI harnesses at once".to_owned(),
+            sub: "Of delegated tasks, 4 work at once (2 with CLI tools). More wait their turn".to_owned(),
             value,
             can_decrease: value > 1,
             can_increase: value < 6,

@@ -21,6 +21,9 @@ use crate::ui::menu::menu_home::ProjectCard;
 use crate::ui::shell::nav::{Nav, View};
 use crate::ui::shell::overlay::Overlay;
 
+/// DOM id of the field that filters by name.
+const FILTER_ID: &str = "files-filter";
+
 #[component]
 pub fn FilesView(
     app: Signal<AppModel>,
@@ -203,9 +206,14 @@ fn FilesBody(
             }
             if show_filter {
                 input {
+                    id: FILTER_ID,
                     class: "search-field",
                     r#type: "text",
                     placeholder: "Filter by filename",
+                    // It was opened to type into it.
+                    onmounted: move |_| {
+                        let _ = bridge::focus_selectable(FILTER_ID);
+                    },
                     value: "{filter}",
                     oninput: move |event| filter.set(event.value()),
                 }

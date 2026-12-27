@@ -4,6 +4,7 @@
 //! Android Back pop a single page. Tapping the selected Menu tab goes home.
 
 use dioxus::prelude::*;
+use gloo_timers::future::TimeoutFuture;
 use js_sys::Date;
 use mesa_proto::{ClientBody, SessionSummary};
 
@@ -616,7 +617,10 @@ fn SettingsList() -> Element {
     }
 }
 
-/// Message search: Enter runs it, a hit jumps the chat to that message.
+/// How long the search waits for the next letter.
+const TYPING_MS: u32 = 300;
+
+/// Message search: it runs while one types, a hit jumps the chat to that message.
 #[component]
 fn MenuSearch(mut app: Signal<AppModel>) -> Element {
     let nav = use_context::<Nav>();
@@ -666,7 +670,13 @@ fn MenuSearch(mut app: Signal<AppModel>) -> Element {
                     if text.trim().is_empty() {
                         app.write().search_query.clear();
                     }
-                    query.set(text);
+                    query.set(text.clone());
+                    spawn(async move {
+                        TimeoutFuture::new(TYPING_MS).await;
+                        if *query.peek() == text {
+                            search.call(());
+                        }
+                    });
                 },
                 onkeydown: move |event| {
                     if event.key() == Key::Enter {

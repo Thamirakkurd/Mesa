@@ -579,7 +579,7 @@ fn Preferences(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
     let model = app.read();
     let state = &model.assistant;
     let settings = &state.settings;
-    let providers = settings.disclosed_providers.join(", ");
+    let providers = model.provider_names(&settings.disclosed_providers);
     // The live voices of a provider bring their own ears.
     let hears = settings.backend == AssistantBackendKind::Planner;
     rsx! {
@@ -682,7 +682,7 @@ fn Disclosure(mut app: Signal<AppModel>) -> Element {
         .active_session()
         .map_or("", |s| s.provider_id.as_str());
     let vendors = state.missing_vendors(active);
-    let names = vendors.join(", ");
+    let names = model.provider_names(&vendors);
     let action = if names.is_empty() {
         "I understand".to_owned()
     } else {
@@ -756,7 +756,8 @@ fn Setup(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
             |s| format!("Active chat · {}", s.model_id),
         )
     } else {
-        format!("{} · {}", settings.provider_id, settings.model_id)
+        let provider = model.provider_name(&settings.provider_id);
+        format!("{provider} · {}", settings.model_id)
     };
     rsx! {
         div { class: "assistant-modes", "data-mode": "{mode:?}",

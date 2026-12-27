@@ -328,6 +328,57 @@
 
   /* ---- terminal (lives entirely outside the Dioxus VDOM) --------------- */
 
+  /* typing:begin */
+  // The keyboard of a phone writes into the hidden field of xterm. After each
+  // key xterm sends what is new there since that key. When several keys come
+  // at once, each of them sends the rest again: "ls" becomes "lss". Here only
+  // what was not sent yet is sent.
+  function typeEachLetterOnce(term) {
+    var helper = term._core && term._core._compositionHelper;
+    var field = term.textarea;
+    if (!helper || !field || !helper._handleAnyTextareaChanges || !helper.keydown) return;
+    var DEL = '\x7f';
+    var sent = null;
+    var waiting = 0;
+
+    function sendNew() {
+      if (sent === null) return;
+      var before = Array.from(sent);
+      var now = Array.from(field.value);
+      sent = field.value;
+      var same = 0;
+      while (same < before.length && same < now.length && before[same] === now[same]) same += 1;
+      var text = now.slice(same).join('');
+      helper._dataAlreadySent = text;
+      var data = DEL.repeat(before.length - same) + text;
+      if (data) term.input(data, true);
+    }
+
+    helper._handleAnyTextareaChanges = function () {
+      if (sent === null) sent = field.value;
+      waiting += 1;
+      window.setTimeout(function () {
+        waiting -= 1;
+        // A word that is being composed is sent when it is done.
+        if (!helper._isComposing) sendNew();
+        if (waiting === 0) sent = null;
+      }, 0);
+    };
+
+    // What comes next is sent by xterm itself, so the letters before it go first.
+    function sendWaiting() {
+      sendNew();
+      sent = null;
+    }
+    field.addEventListener('compositionstart', sendWaiting);
+    var keydown = helper.keydown;
+    helper.keydown = function (event) {
+      if (event.keyCode !== 229 && !helper._isComposing) sendWaiting();
+      return keydown.call(helper, event);
+    };
+  }
+  /* typing:end */
+
   function attachTerminal(id) {
     if (state.term) {
       return;
@@ -357,6 +408,7 @@
     state.fitAddon = new FitAddon.FitAddon();
     term.loadAddon(state.fitAddon);
     term.open(host);
+    typeEachLetterOnce(term);
     try {
       state.webgl = new WebglAddon.WebglAddon();
       state.webgl.onContextLoss(function () {
@@ -575,6 +627,50 @@
     var sel = window.getSelection && window.getSelection();
     return !!(sel && !sel.isCollapsed);
   }
+
+  /* select-all:begin */
+  // The parts of a chat that are read as one box each.
+  var BOXES = '.said, .msg-user-text, .orch-merged, .orch-step-body, .table-content, ' +
+    '.reply-problem, .error-text';
+
+  // The box a selection is in: a bubble of the chat, or elsewhere the
+  // outermost part around it whose text can be selected at all.
+  function boxOf(node) {
+    var el = node && (node.nodeType === 1 ? node : node.parentElement);
+    if (!el) return null;
+    var box = el.closest(BOXES);
+    for (; !box && el && el !== document.body; el = el.parentElement) {
+      var outside = el.parentElement;
+      var ends = !outside || window.getComputedStyle(outside).userSelect !== 'text';
+      if (ends && window.getComputedStyle(el).userSelect === 'text') box = el;
+    }
+    return box;
+  }
+
+  // "Select all" of Android takes the whole page. The browser tells the body
+  // before it does. In a part that can be edited it would take only that part,
+  // so the box is one for this moment. Setting the selection from here instead
+  // would take away the handles and the menu with Copy.
+  function selectAllOfBox(event) {
+    if (event.target !== document.body && event.target !== document.documentElement) return;
+    var sel = window.getSelection();
+    if (!sel || sel.isCollapsed) return;
+    var box = boxOf(sel.anchorNode);
+    if (!box || !box.contains(sel.focusNode)) return;
+    event.preventDefault();
+    box.setAttribute('data-select-all', '');
+    try {
+      document.execCommand('selectAll');
+    } finally {
+      box.removeAttribute('data-select-all');
+      // It got the focus as a text field does, and with it Cut and Paste.
+      if (document.activeElement && document.activeElement !== document.body) {
+        document.activeElement.blur();
+      }
+    }
+  }
+  document.addEventListener('selectstart', selectAllOfBox);
+  /* select-all:end */
 
   // Capture phase: the tap belongs to the code block's own Copy button, so
   // it must not reach the message's click handler (no second action).
