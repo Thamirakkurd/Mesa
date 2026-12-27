@@ -4,6 +4,8 @@
 //! Single mode). Delegated workers always connect with `depth > 0` and receive
 //! an empty tool list to prevent recursion loops.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use mesa_proto::{McpServerConfig, McpTestResult};
@@ -72,56 +74,64 @@ pub fn api_tool_defs() -> Vec<crate::provider::McpToolDef> {
 }
 
 /// Handle one newline-delimited JSON-RPC 2.0 request for `mesa-agents`.
-pub async fn handle_line(
-    line: &str,
-    chat_session_id: &str,
+///
+/// Returns a boxed future to break the async recursion cycle between
+/// `generation::run_generation` -> `tool_loop::execute_mcp` -> `agents` -> `run_generation`.
+pub fn handle_line<'a>(
+    line: &'a str,
+    chat_session_id: &'a str,
     delegate_depth: u32,
-    service: &Arc<AgentsService>,
-) -> Option<String> {
-    let request: Value = serde_json::from_str(line).ok()?;
-    let id = request.get("id").filter(|id| !id.is_null())?.clone();
-    let params = request.get("params").cloned().unwrap_or(Value::Null);
-    let result = match request.get("method").and_then(Value::as_str)? {
-        "initialize" => {
-            let asked = params.get("protocolVersion").and_then(Value::as_str);
-            json!({
-                "protocolVersion": asked.unwrap_or(PROTOCOL),
-                "capabilities": { "tools": { "listChanged": false } },
-                "serverInfo": { "name": SERVER, "version": env!("CARGO_PKG_VERSION") },
-            })
-        }
-        "ping" => json!({}),
-        "tools/list" => {
-            if delegate_depth > 0 {
-                json!({ "tools": [] })
-            } else {
-                json!({ "tools": tool_defs() })
-            }
-        }
-        "tools/call" => {
-            if delegate_depth > 0 {
+    service: &'a Arc<AgentsService>,
+) -> Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
+    Box::pin(async move {
+        let request: Value = serde_json::from_str(line).ok()?;
+        let id = request.get("id").filter(|id| !id.is_null())?.clone();
+        let params = request.get("params").cloned().unwrap_or(Value::Null);
+        let result = match request.get("method").and_then(Value::as_str)? {
+            "initialize" => {
+                let asked = params.get("protocolVersion").and_then(Value::as_str);
                 json!({
-                    "content": [{ "type": "text", "text": "Nested delegation is disabled for worker agents." }],
-                    "isError": true
+                    "protocolVersion": asked.unwrap_or(PROTOCOL),
+                    "capabilities": { "tools": { "listChanged": false } },
+                    "serverInfo": { "name": SERVER, "version": env!("CARGO_PKG_VERSION") },
                 })
-            } else {
-                let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-                let args = params
-                    .get("arguments")
-                    .cloned()
-                    .unwrap_or_else(|| json!({}));
-                let answer = call_tool(name, args, chat_session_id, service).await;
-                let failed = answer.is_err();
-                let text = answer.unwrap_or_else(|err| err);
-                json!({ "content": [{ "type": "text", "text": text }], "isError": failed })
             }
-        }
-        method => {
-            let error = json!({ "code": METHOD_NOT_FOUND, "message": format!("no {method}") });
-            return Some(json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string());
-        }
-    };
-    Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string())
+            "ping" => json!({}),
+            "tools/list" => {
+                if delegate_depth > 0 {
+                    json!({ "tools": [] })
+                } else {
+                    json!({ "tools": tool_defs() })
+                }
+            }
+            "tools/call" => {
+                if delegate_depth > 0 {
+                    json!({
+                        "content": [{
+                            "type": "text",
+                            "text": "Nested delegation is disabled for worker agents."
+                        }],
+                        "isError": true
+                    })
+                } else {
+                    let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+                    let args = params
+                        .get("arguments")
+                        .cloned()
+                        .unwrap_or_else(|| json!({}));
+                    let answer = call_tool(name, args, chat_session_id, service).await;
+                    let failed = answer.is_err();
+                    let text = answer.unwrap_or_else(|err| err);
+                    json!({ "content": [{ "type": "text", "text": text }], "isError": failed })
+                }
+            }
+            method => {
+                let error = json!({ "code": METHOD_NOT_FOUND, "message": format!("no {method}") });
+                return Some(json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string());
+            }
+        };
+        Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string())
+    })
 }
 
 async fn call_tool(

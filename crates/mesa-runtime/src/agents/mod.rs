@@ -1034,7 +1034,8 @@ impl AgentsService {
                         String::new()
                     };
                     let diff = if sha.is_some() {
-                        git.run(&wt, None, &["diff", "HEAD~1..HEAD"]).unwrap_or_default()
+                        git.run(&wt, None, &["diff", "HEAD~1..HEAD"])
+                            .unwrap_or_default()
                     } else {
                         String::new()
                     };
