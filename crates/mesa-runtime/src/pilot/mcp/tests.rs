@@ -987,7 +987,7 @@ async fn it_tells_how_smoothly_an_app_moves_while_it_is_played() {
     let text = played["result"]["content"][0]["text"]
         .as_str()
         .expect("text");
-    assert!(text.contains("no picture of com.example.new"), "{text}");
+    assert!(text.contains("no new picture of com.example.new"), "{text}");
     assert!(began());
 }
 

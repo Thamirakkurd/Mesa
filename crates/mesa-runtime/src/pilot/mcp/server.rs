@@ -1074,8 +1074,7 @@ impl PilotServer {
         }
         let mut text = format!("ran {total} action(s)\n{}", lines.join("\n"));
         if let Some(package) = &measured {
-            let now = self.count_pictures(package, call).await?;
-            let told = smooth::report(&counted, &now, package);
+            let told = self.end_count(&counted, package, call).await?;
             text.push('\n');
             text.push_str(&told.unwrap_or_else(|nothing| nothing));
         }
@@ -1098,18 +1097,33 @@ impl PilotServer {
             () = call.token.cancelled() => return Err(rish::CANCELLED.to_owned()),
             () = tokio::time::sleep(Duration::from_secs(seconds.into())) => {}
         }
-        let after = self.count_pictures(&package, call).await?;
-        smooth::report(&before, &after, &package).map(ToolOutcome::text)
+        let told = self.end_count(&before, &package, call).await?;
+        told.map(ToolOutcome::text)
     }
 
-    /// The numbers before a measurement, where this app has a place among them.
+    /// The numbers before a measurement, where Android has room for this app.
     async fn begin_to_count(&self, package: &str, call: &PilotCall) -> Result<String, String> {
         let counted = self.count_pictures(package, call).await?;
-        if !smooth::is_counted(&counted, package) {
+        if smooth::has_no_room(&counted, package) {
             self.service.run(call, smooth::BEGIN_AGAIN).await?;
             return Ok(String::new());
         }
         Ok(counted)
+    }
+
+    /// What was counted since `before`, or why nothing was.
+    async fn end_count(
+        &self,
+        before: &str,
+        package: &str,
+        call: &PilotCall,
+    ) -> Result<Result<String, String>, String> {
+        let after = self.count_pictures(package, call).await?;
+        let told = smooth::report(before, &after, package);
+        if told.is_err() {
+            self.service.run(call, smooth::BEGIN_AGAIN).await?;
+        }
+        Ok(told)
     }
 
     /// What Android has counted for all apps until now.
