@@ -46,7 +46,10 @@ impl Role {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Page {
     Root,
-    Provider { provider_id: String, title: String },
+    Provider {
+        provider_id: String,
+        title: String,
+    },
     Effort,
     #[allow(dead_code)]
     Pipeline,
