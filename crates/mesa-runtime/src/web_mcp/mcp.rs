@@ -348,10 +348,13 @@ async fn enrich_x_output(
                     obj.insert("video_duration_sec".to_owned(), json!(dur));
                 }
             }
-            if let Some(imgs) = obj.get("images").and_then(Value::as_array) {
-                if !imgs.is_empty() {
-                    obj.insert("image_count".to_owned(), json!(imgs.len()));
-                }
+            let img_count = obj
+                .get("images")
+                .and_then(Value::as_array)
+                .map(Vec::len)
+                .unwrap_or(0);
+            if img_count > 0 {
+                obj.insert("image_count".to_owned(), json!(img_count));
             }
             if idx == 0 {
                 if let Some(res) = &transcript_res {
@@ -427,18 +430,22 @@ async fn enrich_reddit_output(
 }
 
 fn summarize_reddit_media_obj(obj: &mut serde_json::Map<String, Value>, include_media: bool) {
-    if let Some(video) = obj.get("video") {
+    let video_dur = obj
+        .get("video")
+        .map(|video| video.get("duration_sec").and_then(Value::as_u64).unwrap_or(0));
+    if let Some(dur) = video_dur {
         obj.insert("has_video".to_owned(), Value::Bool(true));
-        if let Some(dur) = video.get("duration_sec").and_then(Value::as_u64) {
-            if dur > 0 {
-                obj.insert("video_duration_sec".to_owned(), json!(dur));
-            }
+        if dur > 0 {
+            obj.insert("video_duration_sec".to_owned(), json!(dur));
         }
     }
-    if let Some(imgs) = obj.get("images").and_then(Value::as_array) {
-        if !imgs.is_empty() {
-            obj.insert("image_count".to_owned(), json!(imgs.len()));
-        }
+    let img_count = obj
+        .get("images")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
+    if img_count > 0 {
+        obj.insert("image_count".to_owned(), json!(img_count));
     }
     if !include_media {
         obj.remove("video");
