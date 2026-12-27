@@ -110,6 +110,74 @@ impl Session {
         let _ = self.register_permission(entry).await;
     }
 
+    /// Approval card for an Orchestrator V3 (`mesa-agents`) model delegation.
+    ///
+    /// In `"per_model"` mode (default), tapping "Allow for this chat" stores
+    /// `SessionRule::Tool("delegate:<provider>/<model>")` in `session_allowlists`
+    /// so subsequent delegations to the same model in this chat pass instantly.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn register_agent_approval(
+        &mut self,
+        chat_session_id: String,
+        provider_id: String,
+        model_id: String,
+        mode: crate::agents::DelegateMode,
+        role_label: String,
+        summary: String,
+        preview: String,
+        approval_mode: String,
+        reply: oneshot::Sender<(bool, Option<String>)>,
+    ) {
+        let session_id = if chat_session_id.trim().is_empty() {
+            self.load_app_data()
+                .await
+                .and_then(|d| d.active_session_id)
+                .unwrap_or_default()
+        } else {
+            chat_session_id
+        };
+        let tool_name = format!("delegate:{provider_id}/{model_id}");
+        let session_rule_label = if approval_mode == "always" {
+            None
+        } else {
+            Some(format!("Allow {provider_id}/{model_id} in this chat"))
+        };
+        let prompt = PermissionPrompt {
+            request_id: mesa_core::new_id("agent_perm"),
+            session_id: session_id.clone(),
+            source_label: format!("Orchestrator · {role_label}"),
+            tool_name,
+            summary,
+            command_or_target: format!("{provider_id}/{model_id} ({})", mode.as_str()),
+            input_preview: preview,
+            session_rule_label,
+            questions: Vec::new(),
+        };
+        // Fast path: already approved for this chat in `per_model` mode.
+        if approval_mode != "always" && self.permission_allowed(&session_id, &prompt) {
+            let _ = reply.send((true, None));
+            return;
+        }
+        let (perm_tx, perm_rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let outcome = match perm_rx.await {
+                Ok(PermissionReply {
+                    decision: PermissionDecision::AllowOnce | PermissionDecision::AllowForSession,
+                    ..
+                }) => (true, None),
+                Ok(PermissionReply { reason, .. }) => (false, reason),
+                Err(_) => (false, None),
+            };
+            let _ = reply.send(outcome);
+        });
+        let entry = PendingPermission {
+            prompt,
+            chat_session_id: session_id,
+            reply: perm_tx,
+        };
+        let _ = self.register_permission(entry).await;
+    }
+
     /// Forward a user decision to the waiting run. Returns whether a
     /// pending prompt matched (the caller emits `PermissionResolved`).
     pub(super) async fn respond_permission(
@@ -210,6 +278,8 @@ impl Session {
         self.shared.pilot().emit_status(update);
         let note = if latest.prompt.source_label.starts_with("Kling") {
             format!("Kling credit approval needed\n{}", latest.prompt.summary)
+        } else if latest.prompt.source_label.starts_with("Orchestrator") {
+            format!("Orchestrator approval needed\n{}", latest.prompt.summary)
         } else {
             "Permission approval needed\nClaude is waiting for your decision".to_owned()
         };

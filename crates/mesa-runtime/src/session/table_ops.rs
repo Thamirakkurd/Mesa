@@ -414,6 +414,7 @@ impl Session {
             pilot: None,
             kling: None,
             web_mcp: None,
+            agents: None,
             local_llm,
             unattended: true,
             words: None,

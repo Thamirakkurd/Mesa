@@ -27,6 +27,7 @@ use super::tools::{
     execute_builtin, is_acting, is_builtin_tool, is_mutating_mcp_tool, run_command_async,
     ParsedToolCall, ToolResultData, ToolSet, ToolWorkspace,
 };
+use crate::agents::AgentsService;
 use crate::kling::KlingService;
 use crate::own_tasks::is_tool;
 use crate::pilot::mcp::PilotServer;
@@ -39,6 +40,7 @@ pub struct ApiMcpServices {
     pub pilot: Option<Arc<PilotService>>,
     pub kling: Option<Arc<KlingService>>,
     pub web_mcp: Option<Arc<WebMcpService>>,
+    pub agents: Option<Arc<AgentsService>>,
     pub chat_session_id: String,
 }
 
@@ -528,6 +530,17 @@ async fn execute_mcp(
             };
         };
         crate::kling::mcp::handle_line(&req_line, &mcp.chat_session_id, kling).await
+    } else if server_id == crate::mcp::AGENTS_SERVER_ID {
+        let Some(agents) = mcp.agents.as_ref() else {
+            return ToolResultData {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                content: "mesa-agents service is unavailable".to_owned(),
+                is_error: true,
+                images: Vec::new(),
+            };
+        };
+        crate::agents::mcp::handle_line(&req_line, &mcp.chat_session_id, 0, agents).await
     } else if let Some(site) = WebMcpSite::from_server_id(server_id) {
         let Some(web_mcp) = mcp.web_mcp.as_ref() else {
             return ToolResultData {

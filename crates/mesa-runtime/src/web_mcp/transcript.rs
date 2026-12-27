@@ -410,8 +410,6 @@ async fn transcribe_with_gemini(
     mp3_bytes: &[u8],
 ) -> Result<String, String> {
     let encoded = STANDARD.encode(mp3_bytes);
-    let url =
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
     let body = json!({
         "contents": [{
             "parts": [
@@ -427,37 +425,67 @@ async fn transcribe_with_gemini(
             ]
         }]
     });
-    let res = client
-        .post(url)
-        .header("x-goog-api-key", api_key)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|err| format!("Gemini audio request failed: {err}"))?;
-    let status = res.status();
-    let val: Value = res
-        .json()
-        .await
-        .map_err(|err| format!("Gemini audio returned invalid JSON: {err}"))?;
-    if !status.is_success() {
-        let code = status.as_u16();
-        return Err(format!("Gemini audio HTTP {code}"));
+    let mut last_err = String::from("Gemini audio transcription failed");
+    for model in ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"] {
+        let url = format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        );
+        let res = match client
+            .post(&url)
+            .header("x-goog-api-key", api_key)
+            .json(&body)
+            .send()
+            .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                last_err = format!("Gemini audio ({model}) request failed: {err}");
+                continue;
+            }
+        };
+        let status = res.status();
+        let val: Value = match res.json().await {
+            Ok(val) => val,
+            Err(err) => {
+                last_err = format!("Gemini audio ({model}) invalid JSON: {err}");
+                continue;
+            }
+        };
+        if !status.is_success() {
+            let code = status.as_u16();
+            let detail = val
+                .get("error")
+                .and_then(|e| e.get("message"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            last_err = if detail.is_empty() {
+                format!("Gemini audio ({model}) HTTP {code}")
+            } else {
+                format!("Gemini audio ({model}) HTTP {code}: {detail}")
+            };
+            // Retry next model on 404/400 (model deprecated or unavailable).
+            if code == 404 || code == 400 {
+                continue;
+            }
+            return Err(last_err);
+        }
+        let parts = val
+            .get("candidates")
+            .and_then(|c| c.get(0))
+            .and_then(|c| c.get("content"))
+            .and_then(|c| c.get("parts"))
+            .and_then(Value::as_array);
+        let text = parts
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|p| p.get("text").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        return Ok(text);
     }
-    let parts = val
-        .get("candidates")
-        .and_then(|c| c.get(0))
-        .and_then(|c| c.get("content"))
-        .and_then(|c| c.get("parts"))
-        .and_then(Value::as_array);
-    let text = parts
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|p| p.get("text").and_then(Value::as_str))
-                .collect::<Vec<_>>()
-                .join("\n")
-        })
-        .unwrap_or_default();
-    Ok(text)
+    Err(last_err)
 }
 
 async fn transcribe_with_openai(

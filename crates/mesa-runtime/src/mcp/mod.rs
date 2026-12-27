@@ -9,7 +9,8 @@ pub mod probe;
 pub mod sync;
 
 pub use mesa_proto::{
-    KLING_SERVER_ID, PILOT_SERVER_ID, REDDIT_SERVER_ID, X_SERVER_ID, YOUTUBE_SERVER_ID,
+    AGENTS_SERVER_ID, KLING_SERVER_ID, PILOT_SERVER_ID, REDDIT_SERVER_ID, X_SERVER_ID,
+    YOUTUBE_SERVER_ID,
 };
 
 /// `app_meta` flag recording that the user explicitly disabled `mesa-pilot`,

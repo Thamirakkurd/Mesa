@@ -12,8 +12,8 @@ use super::{AuxEvent, Session};
 use crate::conv_writer::ConvCmd;
 use crate::mcp::{
     probe::{self, ProbeRequest},
-    sync, KLING_SERVER_ID, PILOT_DISABLED_META_KEY, PILOT_SERVER_ID, REDDIT_SERVER_ID, X_SERVER_ID,
-    YOUTUBE_SERVER_ID,
+    sync, AGENTS_SERVER_ID, KLING_SERVER_ID, PILOT_DISABLED_META_KEY, PILOT_SERVER_ID,
+    REDDIT_SERVER_ID, X_SERVER_ID, YOUTUBE_SERVER_ID,
 };
 use crate::shared::Shared;
 
@@ -91,7 +91,12 @@ impl Session {
         let Some(server) = find_server(&data, &id) else {
             return;
         };
-        if server.builtin || server.is_pilot() || server.is_kling() || server.is_web_research() {
+        if server.builtin
+            || server.is_pilot()
+            || server.is_kling()
+            || server.is_web_research()
+            || server.is_agents()
+        {
             self.emit_notice(
                 "mcp",
                 false,
@@ -159,6 +164,11 @@ impl Session {
             let _ = self.aux_tx.send(AuxEvent::McpTestResult(result));
             return;
         }
+        if server.is_agents() {
+            let result = self.shared.agents().probe(&server);
+            let _ = self.aux_tx.send(AuxEvent::McpTestResult(result));
+            return;
+        }
         let env = resolve_entries(&server.env, &self.shared);
         let headers = resolve_entries(&server.headers, &self.shared);
         let guest_cwd = probe_cwd(&server, &data);
@@ -198,7 +208,23 @@ impl Session {
             .as_deref()
             .and_then(|id| data.projects.iter().find(|project| project.id == id))
             .cloned();
-        let mut servers = data.mcp_servers.clone();
+        let research_on = self.section.settings.research_mode;
+        let orchestrator_on = self.section.settings.enabled;
+        let mut servers: Vec<McpServerConfig> = data
+            .mcp_servers
+            .into_iter()
+            .map(|mut server| {
+                // Token efficiency: only expose research MCPs when Research mode is ON,
+                // and only expose `mesa-agents` when Orchestrator mode is active.
+                if server.is_web_research() && !research_on {
+                    server.enabled = false;
+                }
+                if server.is_agents() && !orchestrator_on {
+                    server.enabled = false;
+                }
+                server
+            })
+            .collect();
         if self.own_tasks.desk.all.allowed {
             servers.push(crate::own_tasks::mcp::server());
         }
@@ -531,6 +557,138 @@ impl Session {
         }
     }
 
+    /// Handle requests from the built-in Orchestrator V3 (`mesa-agents`) service.
+    pub(super) async fn on_agent_ask(&mut self, ask: crate::agents::AgentAsk) {
+        match ask {
+            crate::agents::AgentAsk::RuntimeInfo { reply } => {
+                let snap = self.build_agents_runtime_snapshot().await;
+                let _ = reply.send(snap);
+            }
+            crate::agents::AgentAsk::Approve {
+                chat_session_id,
+                provider_id,
+                model_id,
+                mode,
+                role_label,
+                summary,
+                preview,
+                approval_mode,
+                reply,
+            } => {
+                self.register_agent_approval(
+                    chat_session_id,
+                    provider_id,
+                    model_id,
+                    mode,
+                    role_label,
+                    summary,
+                    preview,
+                    approval_mode,
+                    reply,
+                )
+                .await;
+            }
+            crate::agents::AgentAsk::Notice { ok, text } => {
+                self.emit_notice("sections", ok, text).await;
+            }
+        }
+    }
+
+    async fn build_agents_runtime_snapshot(&self) -> crate::agents::AgentsRuntimeSnapshot {
+        let data = self.load_app_data().await;
+        let active_project_root = data.as_ref().and_then(|d| {
+            let pid = d.active_project_id.as_deref()?;
+            d.projects
+                .iter()
+                .find(|p| p.id == pid)
+                .map(|p| p.root_path.clone())
+        });
+        let mut providers = Vec::new();
+        let mut api_keys = std::collections::HashMap::new();
+        if let Some(d) = data.as_ref() {
+            for cfg in &d.providers {
+                if !cfg.enabled {
+                    continue;
+                }
+                let has_key = self.shared.has_provider_key(&cfg.provider_id);
+                if has_key {
+                    if let Some(key) = self.shared.provider_key(&cfg.provider_id) {
+                        api_keys.insert(cfg.provider_id.clone(), key);
+                    }
+                }
+                let mut models = Vec::new();
+                if !cfg.default_model.trim().is_empty() {
+                    models.push(cfg.default_model.clone());
+                }
+                for m in crate::provider::catalog_models(&cfg.provider_id)
+                    .into_iter()
+                    .chain(cfg.custom_models.iter().cloned())
+                {
+                    if !m.trim().is_empty() && !models.iter().any(|x| x == &m) {
+                        models.push(m);
+                    }
+                }
+                providers.push(crate::agents::AvailableProvider {
+                    id: cfg.provider_id.clone(),
+                    display_name: cfg.display_name.clone(),
+                    base_url: cfg.base_url.clone(),
+                    has_key,
+                    models,
+                });
+            }
+        }
+        let harnesses = self
+            .harnesses
+            .iter()
+            .map(|h| {
+                let mut models: Vec<String> = h
+                    .discovered_models
+                    .iter()
+                    .map(|m| m.slug.clone())
+                    .filter(|s| !s.trim().is_empty())
+                    .collect();
+                if !h.model_override.trim().is_empty()
+                    && !models.iter().any(|m| m == &h.model_override)
+                {
+                    models.insert(0, h.model_override.clone());
+                }
+                let ready = h.installed && h.state == mesa_proto::HarnessState::Ready;
+                crate::agents::AvailableHarness {
+                    id: h.id,
+                    ready,
+                    signed_in: ready,
+                    models,
+                }
+            })
+            .collect();
+        let research_sites = if self.section.settings.research_mode {
+            data.as_ref()
+                .map(|d| {
+                    d.mcp_servers
+                        .iter()
+                        .filter(|s| s.enabled)
+                        .filter_map(|s| crate::web_mcp::WebMcpSite::from_server_id(&s.id))
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        crate::agents::AgentsRuntimeSnapshot {
+            active_project_root,
+            workspace_root: self.shared.workspace_root(),
+            launcher: self.shared.launcher(),
+            http_client: self.http_client(),
+            settings: self.section.settings.clone(),
+            quota: self.quota_settings.clone(),
+            providers,
+            harnesses,
+            research_sites,
+            git_pat: self.shared.provider_key("git_pat"),
+            api_keys,
+        }
+    }
+
     /// Active project folder for `.mesa/kling/routes-trace.json`, falling back to workspace root.
     async fn kling_trace_root(&self) -> std::path::PathBuf {
         let workspace = self.shared.workspace_root();
@@ -573,7 +731,12 @@ fn prepare_server(mut server: McpServerConfig, data: &AppData) -> Result<McpServ
     let id = server.id.trim().to_owned();
     let is_builtin_id = matches!(
         id.as_str(),
-        PILOT_SERVER_ID | KLING_SERVER_ID | REDDIT_SERVER_ID | X_SERVER_ID | YOUTUBE_SERVER_ID
+        PILOT_SERVER_ID
+            | KLING_SERVER_ID
+            | REDDIT_SERVER_ID
+            | X_SERVER_ID
+            | YOUTUBE_SERVER_ID
+            | AGENTS_SERVER_ID
     );
     if server.builtin || is_builtin_id {
         return Err("Built-in MCP server rows are managed by their toggles.".to_owned());

@@ -74,6 +74,9 @@ pub async fn probe(request: ProbeRequest) -> McpTestResult {
     if request.server.is_web_research() {
         return crate::web_mcp::mcp::probe_offline(&request.server);
     }
+    if request.server.is_agents() {
+        return crate::agents::mcp::probe_offline(&request.server);
+    }
     match request.server.transport {
         McpTransport::Stdio => probe_stdio(&request).await,
         McpTransport::Http => probe_http(&request).await,

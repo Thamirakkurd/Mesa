@@ -765,7 +765,7 @@ pub const SELECT_SECTIONED_SETTINGS: &str = concat!(
     "SELECT enabled,concurrency,auto_run,role_routing,planner_model,",
     "executor_model,reviewer_model,fallback_model,pipeline,auto_fix,",
     "max_fix_cycles,read_only,parallel_concurrency,role_planner,role_executor,",
-    "role_reviewer,role_fixer,role_quota_fallback ",
+    "role_reviewer,role_fixer,role_quota_fallback,research_mode,approval_mode ",
     "FROM sectioned_settings WHERE id=1",
 );
 
@@ -773,8 +773,8 @@ pub const UPSERT_SECTIONED_SETTINGS: &str = concat!(
     "INSERT INTO sectioned_settings(id,enabled,concurrency,auto_run,role_routing,",
     "planner_model,executor_model,reviewer_model,fallback_model,pipeline,auto_fix,",
     "max_fix_cycles,read_only,parallel_concurrency,role_planner,role_executor,",
-    "role_reviewer,role_fixer,role_quota_fallback,updated_at_ms) ",
-    "VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19) ",
+    "role_reviewer,role_fixer,role_quota_fallback,research_mode,approval_mode,updated_at_ms) ",
+    "VALUES(1,?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21) ",
     "ON CONFLICT(id) DO UPDATE SET ",
     "enabled=excluded.enabled, concurrency=excluded.concurrency, ",
     "auto_run=excluded.auto_run, role_routing=excluded.role_routing, ",
@@ -786,6 +786,7 @@ pub const UPSERT_SECTIONED_SETTINGS: &str = concat!(
     "role_planner=excluded.role_planner, role_executor=excluded.role_executor, ",
     "role_reviewer=excluded.role_reviewer, role_fixer=excluded.role_fixer, ",
     "role_quota_fallback=excluded.role_quota_fallback, ",
+    "research_mode=excluded.research_mode, approval_mode=excluded.approval_mode, ",
     "updated_at_ms=excluded.updated_at_ms",
 );
 
@@ -1035,5 +1036,20 @@ INSERT OR IGNORE INTO mcp_servers(
 ) VALUES(
   'builtin-mesa-youtube','mesa-youtube','stdio','/usr/local/bin/mesa-pilot',
   '["youtube"]','','[]','[]',0,1,NULL,0
+);
+"#;
+
+/// Idempotent V28 migration: seed the built-in Orchestrator V3 (`mesa-agents`) MCP row.
+///
+/// The `research_mode` and `approval_mode` columns on `sectioned_settings` are
+/// added idempotently in `migrate.rs` so migration replays never hit duplicate
+/// columns.
+pub const MIGRATION_V28: &str = r#"
+INSERT OR IGNORE INTO mcp_servers(
+  id,name,transport,command,args_json,url,env_json,headers_json,
+  enabled,builtin,project_id,updated_at_ms
+) VALUES(
+  'builtin-mesa-agents','mesa-agents','stdio','/usr/local/bin/mesa-pilot',
+  '["agents"]','','[]','[]',1,1,NULL,0
 );
 "#;

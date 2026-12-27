@@ -113,6 +113,9 @@ pub const X_SERVER_ID: &str = "builtin-mesa-x";
 /// Stable id of the first-party YouTube WebView research bridge row.
 pub const YOUTUBE_SERVER_ID: &str = "builtin-mesa-youtube";
 
+/// Stable id of the first-party Orchestrator V3 (`mesa-agents`) delegation bridge row.
+pub const AGENTS_SERVER_ID: &str = "builtin-mesa-agents";
+
 impl McpServerConfig {
     /// Whether this row is the first-party `mesa-pilot` server.
     pub fn is_pilot(&self) -> bool {
@@ -142,6 +145,11 @@ impl McpServerConfig {
     /// Whether this row is one of the WebView-backed research MCPs (`reddit`, `x`, `youtube`).
     pub fn is_web_research(&self) -> bool {
         self.is_reddit() || self.is_x() || self.is_youtube()
+    }
+
+    /// Whether this row is the first-party Orchestrator V3 `mesa-agents` server.
+    pub fn is_agents(&self) -> bool {
+        self.id == AGENTS_SERVER_ID
     }
 
     /// Number of entries backed by the AndroidKeyStore vault.

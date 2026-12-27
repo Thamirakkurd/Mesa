@@ -119,6 +119,7 @@ impl AppModel {
     }
 
     /// Build the start payload for the configured seats/Chair/toggles.
+    #[allow(dead_code)]
     pub fn table_start(&self, prompt: String) -> TableStart {
         TableStart {
             seats: self.table_seats.clone(),

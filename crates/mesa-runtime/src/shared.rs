@@ -40,6 +40,8 @@ pub struct Shared {
     kling: Arc<crate::kling::KlingService>,
     /// Built-in Reddit, X and YouTube WebView research MCP router.
     web_mcp: Arc<crate::web_mcp::WebMcpService>,
+    /// Built-in Orchestrator V3 (`mesa-agents`) delegation service.
+    agents: Arc<crate::agents::AgentsService>,
     /// Loopback port of the daemon's MCP bridge; 0 until it is bound.
     pilot_port: AtomicU16,
     /// The way to the triggers and tasks of models, and what comes out at its end.
@@ -88,6 +90,7 @@ impl Shared {
         let web_mcp = Arc::new(crate::web_mcp::WebMcpService::new(Arc::clone(&transport)));
         web_mcp.set_transcript_runtime(data_dir.clone(), Arc::clone(&whisper_server));
         let kling = Arc::new(crate::kling::KlingService::new(data_dir.join("workspace")));
+        let agents = Arc::new(crate::agents::AgentsService::new(Arc::clone(&web_mcp)));
         Self {
             epoch: AtomicU64::new(0),
             seq: AtomicU64::new(0),
@@ -103,6 +106,7 @@ impl Shared {
             pilot,
             kling,
             web_mcp,
+            agents,
             pilot_port: AtomicU16::new(0),
             desk,
             desk_asks: Mutex::new(Some(desk_asks)),
@@ -167,6 +171,11 @@ impl Shared {
     /// Shared handle to the built-in Kling AI consumer bridge state.
     pub fn kling(&self) -> Arc<crate::kling::KlingService> {
         Arc::clone(&self.kling)
+    }
+
+    /// Shared handle to the built-in Orchestrator V3 (`mesa-agents`) delegation service.
+    pub fn agents(&self) -> Arc<crate::agents::AgentsService> {
+        Arc::clone(&self.agents)
     }
 
     /// Shared handle to the built-in Reddit, X and YouTube research MCP router.

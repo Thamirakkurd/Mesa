@@ -252,8 +252,8 @@ pub enum ComposerMode {
 }
 
 impl ComposerMode {
-    /// Every mode, in segmented-menu order: Single · Orchestrator · Table.
-    pub const ALL: [ComposerMode; 3] = [Self::Single, Self::Orchestrator, Self::Table];
+    /// Every active run mode in segmented-menu order: Single · Orchestrator (V3).
+    pub const ALL: [ComposerMode; 2] = [Self::Single, Self::Orchestrator];
 
     /// Segment caption in the model picker's run-mode control.
     pub fn segment(self) -> &'static str {

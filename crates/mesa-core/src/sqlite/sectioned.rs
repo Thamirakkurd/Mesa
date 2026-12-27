@@ -151,6 +151,8 @@ impl SqliteStore {
                     reviewer: row.get(15)?,
                     fixer: row.get(16)?,
                     quota_fallback: row.get(17)?,
+                    research_mode: row.get::<_, i64>(18)? != 0,
+                    approval_mode: row.get(19)?,
                 })
             })
             .optional()?;
@@ -191,6 +193,8 @@ impl SqliteStore {
                 settings.reviewer.as_deref(),
                 settings.fixer.as_deref(),
                 settings.quota_fallback.as_deref(),
+                i64::from(settings.research_mode),
+                settings.approval_mode.as_str(),
                 crate::now_ms() as i64,
             ],
         )?;

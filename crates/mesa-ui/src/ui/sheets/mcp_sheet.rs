@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use dioxus::prelude::*;
 use mesa_proto::{
     ClientBody, KlingStatus, McpEnvEntry, McpServerConfig, McpTestResult, McpTransport,
-    ProjectSummary, ShizukuStatus, WebAccountStatus, KLING_SERVER_ID, REDDIT_SERVER_ID,
-    X_SERVER_ID, YOUTUBE_SERVER_ID,
+    ProjectSummary, ShizukuStatus, WebAccountStatus, AGENTS_SERVER_ID, KLING_SERVER_ID,
+    REDDIT_SERVER_ID, X_SERVER_ID, YOUTUBE_SERVER_ID,
 };
 
 use crate::bridge;
@@ -51,6 +51,14 @@ pub fn McpServersSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> E
         .cloned()
         .unwrap_or_else(placeholder_kling);
     let kling_test = tests.get(&kling.id).cloned();
+    let agents = servers
+        .iter()
+        .find(|row| row.is_agents())
+        .cloned()
+        .unwrap_or_else(placeholder_agents);
+    let agents_test = tests.get(&agents.id).cloned();
+    let orchestrator_on = app.read().sectioned_settings.enabled;
+    let research_on = app.read().sectioned_settings.research_mode;
     let web_rows: Vec<_> = [
         ("reddit", "Reddit", REDDIT_SERVER_ID, "mesa-reddit"),
         ("x", "X", X_SERVER_ID, "mesa-x"),
@@ -76,7 +84,13 @@ pub fn McpServersSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> E
     .collect();
     let rows: Vec<_> = servers
         .iter()
-        .filter(|row| !row.builtin && !row.is_pilot() && !row.is_kling() && !row.is_web_research())
+        .filter(|row| {
+            !row.builtin
+                && !row.is_pilot()
+                && !row.is_kling()
+                && !row.is_agents()
+                && !row.is_web_research()
+        })
         .map(|server| {
             let scope = scope_label(server, &project_names);
             (server.clone(), scope, tests.get(&server.id).cloned())
@@ -118,8 +132,20 @@ pub fn McpServersSheet(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> E
                         status: kling_status,
                         result: kling_test,
                     }
+                    AgentsMcpRow {
+                        server: agents,
+                        orchestrator_on,
+                        result: agents_test,
+                    }
                     div { class: "menu-group",
                         div { class: "menu-group-title", "Research accounts" }
+                        p { class: "mcp-note",
+                            if research_on {
+                                "Research mode is ON — enabled Reddit, X & YouTube tools are active in chat."
+                            } else {
+                                "Research mode is OFF — turn it on in Select Model to expose Reddit, X & YouTube tools (saves tokens)."
+                            }
+                        }
                         for (site, label, server, status, result) in web_rows {
                             WebResearchMcpRow {
                                 key: "{server.id}",
@@ -436,6 +462,89 @@ fn kling_summary_line(status: &KlingStatus) -> String {
         }
     } else {
         parts.join(" · ")
+    }
+}
+
+/// Built-in Orchestrator V3 (`mesa-agents`) delegation row.
+#[component]
+fn AgentsMcpRow(
+    server: McpServerConfig,
+    orchestrator_on: bool,
+    result: Option<McpTestResult>,
+) -> Element {
+    let enabled = server.enabled;
+    let toggle_id = server.id.clone();
+    let test_id = server.id.clone();
+    let status_class = if enabled && orchestrator_on {
+        "status-badge ok"
+    } else {
+        "status-badge"
+    };
+    let status_label = if !enabled {
+        "Disabled"
+    } else if orchestrator_on {
+        "Active in Orchestrator"
+    } else {
+        "Standby (Single mode)"
+    };
+    let test_ok = result.as_ref().is_some_and(|test| test.ok);
+    let test_badge = result.as_ref().map(|test| {
+        if test.ok {
+            format!("{} tools", test.tool_count)
+        } else {
+            "test failed".to_owned()
+        }
+    });
+    let test_detail = result
+        .as_ref()
+        .map(|test| test.detail.clone())
+        .unwrap_or_default();
+
+    rsx! {
+        div { class: "mcp-row",
+            div { class: "mcp-row-head",
+                div { class: "mcp-row-title",
+                    span { class: "mcp-name", "Orchestrator V3 (mesa-agents)" }
+                    span { class: "{status_class}", "{status_label}" }
+                    if let Some(badge) = test_badge {
+                        span {
+                            class: if test_ok { "status-badge ok" } else { "status-badge warn" },
+                            "{badge}"
+                        }
+                    }
+                }
+                label { class: "mcp-toggle",
+                    input {
+                        r#type: "checkbox",
+                        checked: enabled,
+                        onchange: move |_| {
+                            bridge::send_body(ClientBody::ToggleMcpServer {
+                                id: toggle_id.clone(),
+                                enabled: !enabled,
+                            });
+                        },
+                    }
+                }
+            }
+            p { class: "mcp-sub",
+                "Only injected when Orchestrator mode is selected in Select Model. Lets your Lead model delegate parallel research, role pipelines, or Table debates on demand."
+            }
+            if !test_detail.is_empty() {
+                p { class: if test_ok { "mcp-sub" } else { "field-warn" }, "{test_detail}" }
+            }
+            div { class: "mcp-actions",
+                button {
+                    class: "btn",
+                    r#type: "button",
+                    onclick: move |_| {
+                        bridge::send_body(ClientBody::TestMcpServer {
+                            id: test_id.clone(),
+                        });
+                    },
+                    "Test"
+                }
+            }
+        }
     }
 }
 
@@ -1279,6 +1388,19 @@ fn placeholder_kling() -> McpServerConfig {
         args: vec!["kling".to_owned()],
         builtin: true,
         enabled: false,
+        ..McpServerConfig::default()
+    }
+}
+
+fn placeholder_agents() -> McpServerConfig {
+    McpServerConfig {
+        id: AGENTS_SERVER_ID.to_owned(),
+        name: "mesa-agents".to_owned(),
+        transport: McpTransport::Stdio,
+        command: "/usr/local/bin/mesa-pilot".to_owned(),
+        args: vec!["agents".to_owned()],
+        builtin: true,
+        enabled: true,
         ..McpServerConfig::default()
     }
 }

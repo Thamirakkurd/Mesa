@@ -169,6 +169,22 @@ pub const DEFAULT_MAX_FIX_CYCLES: u32 = 2;
 /// Default parallel sections in flight at once in Orchestrator Mode.
 pub const DEFAULT_PARALLEL_CONCURRENCY: u32 = 3;
 
+/// Default Orchestrator V3 delegation approval mode (`"per_model"` | `"always"` | `"auto"`).
+pub const DEFAULT_APPROVAL_MODE: &str = "per_model";
+
+/// Normalize an Orchestrator V3 delegation approval mode string.
+pub fn normalize_approval_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "always" => "always".to_owned(),
+        "auto" => "auto".to_owned(),
+        _ => DEFAULT_APPROVAL_MODE.to_owned(),
+    }
+}
+
+fn default_approval_mode() -> String {
+    DEFAULT_APPROVAL_MODE.to_owned()
+}
+
 fn default_max_fix_cycles() -> u32 {
     DEFAULT_MAX_FIX_CYCLES
 }
@@ -248,6 +264,14 @@ pub struct SectionedSettings {
     /// Quota-exhaustion failover model; `None` = the active chat model.
     #[serde(default)]
     pub quota_fallback: Option<String>,
+    /// Research mode toggle (off by default for token efficiency): when on,
+    /// exposes enabled `mesa-reddit`, `mesa-x`, and `mesa-youtube` MCP tools.
+    #[serde(default)]
+    pub research_mode: bool,
+    /// Orchestrator V3 delegation approval policy:
+    /// `"per_model"` (ask once per model per chat), `"always"`, or `"auto"`.
+    #[serde(default = "default_approval_mode")]
+    pub approval_mode: String,
 }
 
 impl Default for SectionedSettings {
@@ -273,6 +297,8 @@ impl Default for SectionedSettings {
             reviewer: None,
             fixer: None,
             quota_fallback: None,
+            research_mode: false,
+            approval_mode: DEFAULT_APPROVAL_MODE.to_owned(),
         }
     }
 }
@@ -305,6 +331,7 @@ impl SectionedSettings {
         self.fixer = clean_role(self.fixer);
         self.quota_fallback = reconcile_role(self.quota_fallback, &self.fallback_model);
         self.fallback_model = self.quota_fallback.clone().unwrap_or_default();
+        self.approval_mode = normalize_approval_mode(&self.approval_mode);
         self
     }
 }

@@ -28,6 +28,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::{mcp::PilotServer, PilotService};
+use crate::agents::{
+    mcp as agents_mcp, AgentsService, DELEGATE_DEPTH_ENV, DELEGATE_MODE_ENV,
+};
 use crate::kling::{mcp as kling_mcp, KlingService};
 use crate::own_tasks::mcp::{ARGUMENT, CHAT_ENV};
 use crate::own_tasks::{DeskPort, Place};
@@ -46,6 +49,12 @@ const KLING_KEY: &str = "mesa_kling";
 const KLING_CHAT_KEY: &str = "mesa_chat";
 /// JSON key selecting one of the built-in research WebView MCPs (`reddit` | `x` | `youtube`).
 const WEB_MCP_KEY: &str = "mesa_web_mcp";
+/// JSON key selecting the built-in Orchestrator V3 (`mesa-agents`) MCP server.
+const AGENTS_KEY: &str = "mesa_agents";
+/// Delegation depth carried from `MESA_DELEGATE_DEPTH` (0 = top-level chat, >=1 = delegated worker).
+const DEPTH_KEY: &str = "mesa_depth";
+/// Delegation mode carried from `MESA_DELEGATE_MODE` (`"research"` | `"edit"`).
+const DELEGATE_MODE_KEY: &str = "mesa_delegate_mode";
 /// JSON key of a call of `mesa-run`, and of the process that it comes from.
 const RUN_KEY: &str = "mesa_run";
 const FROM_KEY: &str = "from";
@@ -110,9 +119,11 @@ enum BridgeAuth {
     /// Bridge token, for the triggers and tasks of this chat.
     Tasks(String),
     /// Bridge token, for the built-in Kling AI consumer MCP server.
-    Kling(String),
+    Kling(String, u32),
     /// Bridge token, for one built-in research WebView MCP (`reddit` | `x` | `youtube`).
-    WebMcp(WebMcpSite),
+    WebMcp(WebMcpSite, u32, String),
+    /// Bridge token, for the built-in Orchestrator V3 (`mesa-agents`) MCP server.
+    Agents(String, u32),
     /// Bridge token, to run a program of the Linux beside Ubuntu.
     Run { call: String, from: u32 },
 }
@@ -144,16 +155,36 @@ fn parse_bridge_auth(line: &str, expected: &str) -> Option<BridgeAuth> {
     if let Some(chat) = object.get(TASKS_KEY) {
         return Some(BridgeAuth::Tasks(chat.as_str()?.to_owned()));
     }
+    let depth = object
+        .get(DEPTH_KEY)
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+        })
+        .unwrap_or(0) as u32;
+    let delegate_mode = object
+        .get(DELEGATE_MODE_KEY)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_owned();
     if object.get(KLING_KEY).and_then(serde_json::Value::as_bool) == Some(true) {
         let chat = object
             .get(KLING_CHAT_KEY)
             .and_then(serde_json::Value::as_str)
             .unwrap_or("")
             .to_owned();
-        return Some(BridgeAuth::Kling(chat));
+        return Some(BridgeAuth::Kling(chat, depth));
+    }
+    if object.get(AGENTS_KEY).and_then(serde_json::Value::as_bool) == Some(true) {
+        let chat = object
+            .get(KLING_CHAT_KEY)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        return Some(BridgeAuth::Agents(chat, depth));
     }
     if let Some(site_key) = object.get(WEB_MCP_KEY).and_then(serde_json::Value::as_str) {
-        return WebMcpSite::parse(site_key).map(BridgeAuth::WebMcp);
+        return WebMcpSite::parse(site_key).map(|s| BridgeAuth::WebMcp(s, depth, delegate_mode));
     }
     if let Some(call) = object.get(RUN_KEY) {
         let from = object.get(FROM_KEY)?.as_u64()?;
@@ -176,7 +207,7 @@ pub async fn start_pilot_bridge(
     desk: DeskPort,
     programs: Option<ProgramsPort>,
 ) -> Result<u16, String> {
-    start_pilot_bridge_full(pilot, desk, programs, None, None).await
+    start_pilot_bridge_full(pilot, desk, programs, None, None, None).await
 }
 
 /// Bind the loopback MCP listener with optional built-in Kling MCP support.
@@ -186,16 +217,17 @@ pub async fn start_pilot_bridge_with_kling(
     programs: Option<ProgramsPort>,
     kling: Option<Arc<KlingService>>,
 ) -> Result<u16, String> {
-    start_pilot_bridge_full(pilot, desk, programs, kling, None).await
+    start_pilot_bridge_full(pilot, desk, programs, kling, None, None).await
 }
 
-/// Bind the loopback MCP listener with optional built-in Kling and WebView research MCPs.
+/// Bind the loopback MCP listener with optional built-in Kling, WebView research, and Agents MCPs.
 pub async fn start_pilot_bridge_full(
     pilot: Arc<PilotService>,
     desk: DeskPort,
     programs: Option<ProgramsPort>,
     kling: Option<Arc<KlingService>>,
     web_mcp: Option<Arc<WebMcpService>>,
+    agents: Option<Arc<AgentsService>>,
 ) -> Result<u16, String> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
@@ -221,9 +253,11 @@ pub async fn start_pilot_bridge_full(
                     let programs = programs.clone();
                     let kling = kling.clone();
                     let web_mcp = web_mcp.clone();
+                    let agents = agents.clone();
                     tokio::spawn(async move {
                         serve_connection(
-                            stream, server, service, desk, programs, kling, web_mcp, expected,
+                            stream, server, service, desk, programs, kling, web_mcp, agents,
+                            expected,
                         )
                         .await;
                     });
@@ -242,8 +276,9 @@ pub async fn start_pilot_bridge_full(
 enum BridgeRoute {
     Pilot,
     Tasks(crate::own_tasks::DeskLink),
-    Kling(String, Arc<KlingService>),
-    WebMcp(WebMcpSite, Arc<WebMcpService>),
+    Kling(String, u32, Arc<KlingService>),
+    WebMcp(WebMcpSite, u32, String, Arc<WebMcpService>),
+    Agents(String, u32, Arc<AgentsService>),
 }
 
 /// Serve one guest connection until it closes or goes idle.
@@ -259,6 +294,7 @@ async fn serve_connection(
     programs: Option<ProgramsPort>,
     kling: Option<Arc<KlingService>>,
     web_mcp: Option<Arc<WebMcpService>>,
+    agents: Option<Arc<AgentsService>>,
     expected: String,
 ) {
     let (read_half, mut write_half) = stream.into_split();
@@ -296,15 +332,22 @@ async fn serve_connection(
             session_id,
             ..Place::default()
         })),
-        BridgeAuth::Kling(chat) => match kling {
-            Some(kling) => BridgeRoute::Kling(chat, kling),
+        BridgeAuth::Kling(chat, depth) => match kling {
+            Some(kling) => BridgeRoute::Kling(chat, depth, kling),
             None => {
                 let _ = write_half.shutdown().await;
                 return;
             }
         },
-        BridgeAuth::WebMcp(site) => match web_mcp {
-            Some(web_mcp) => BridgeRoute::WebMcp(site, web_mcp),
+        BridgeAuth::WebMcp(site, depth, mode) => match web_mcp {
+            Some(web_mcp) => BridgeRoute::WebMcp(site, depth, mode, web_mcp),
+            None => {
+                let _ = write_half.shutdown().await;
+                return;
+            }
+        },
+        BridgeAuth::Agents(chat, depth) => match agents {
+            Some(agents) => BridgeRoute::Agents(chat, depth, agents),
             None => {
                 let _ = write_half.shutdown().await;
                 return;
@@ -322,9 +365,10 @@ async fn serve_connection(
     };
     // A model may think for long before it wants to wake up again.
     let idle = match route {
-        BridgeRoute::Tasks(_) | BridgeRoute::Kling(..) | BridgeRoute::WebMcp(..) => {
-            TASKS_IDLE_TIMEOUT
-        }
+        BridgeRoute::Tasks(_)
+        | BridgeRoute::Kling(..)
+        | BridgeRoute::WebMcp(..)
+        | BridgeRoute::Agents(..) => TASKS_IDLE_TIMEOUT,
         BridgeRoute::Pilot => IDLE_TIMEOUT,
     };
     loop {
@@ -346,11 +390,22 @@ async fn serve_connection(
         let line = String::from_utf8_lossy(&buffer);
         let response = match &route {
             BridgeRoute::Tasks(desk) => crate::own_tasks::mcp::handle_line(line.trim(), desk).await,
-            BridgeRoute::Kling(chat, kling) => {
-                kling_mcp::handle_line(line.trim(), chat, kling).await
+            BridgeRoute::Kling(chat, depth, kling) => {
+                if *depth > 0 {
+                    handle_disabled_delegate_line(line.trim(), kling_mcp::SERVER)
+                } else {
+                    kling_mcp::handle_line(line.trim(), chat, kling).await
+                }
             }
-            BridgeRoute::WebMcp(site, svc) => {
-                web_mcp_proto::handle_line(line.trim(), *site, svc).await
+            BridgeRoute::WebMcp(site, depth, mode, svc) => {
+                if *depth > 0 && mode != "research" {
+                    handle_disabled_delegate_line(line.trim(), site.server_name())
+                } else {
+                    web_mcp_proto::handle_line(line.trim(), *site, svc).await
+                }
+            }
+            BridgeRoute::Agents(chat, depth, svc) => {
+                agents_mcp::handle_line(line.trim(), chat, *depth, svc).await
             }
             BridgeRoute::Pilot => server.handle_line(line.trim()).await,
         };
@@ -375,12 +430,18 @@ async fn serve_connection(
 /// owned by the app UID), presented before any relay, and never printed.
 pub fn guest_bridge_script(port: u16, token: &str) -> String {
     let kling_arg = kling_mcp::ARGUMENT;
+    let agents_arg = agents_mcp::ARGUMENT;
     format!(
         "#!/bin/bash\n\
          # Generated by Mesa. Forwards MCP stdio to the in-daemon bridge.\n\
          umask 077\n\
          PORT={port}\n\
          MESA_BRIDGE_TOKEN='{token}'\n\
+         MESA_DEPTH=\"${{{DELEGATE_DEPTH_ENV}:-0}}\"\n\
+         MESA_DEPTH=\"${{MESA_DEPTH//[^0-9]/}}\"\n\
+         [ -z \"$MESA_DEPTH\" ] && MESA_DEPTH=0\n\
+         MESA_DMODE=\"${{{DELEGATE_MODE_ENV}:-}}\"\n\
+         MESA_DMODE=\"${{MESA_DMODE//[^a-z]/}}\"\n\
          exec 3<>/dev/tcp/127.0.0.1/$PORT || {{ \
          echo \"mesa-pilot bridge unavailable on 127.0.0.1:$PORT\" >&2; exit 1; }}\n\
          # The bridge requires this token as its first line; the CLI that\n\
@@ -389,11 +450,14 @@ pub fn guest_bridge_script(port: u16, token: &str) -> String {
          printf '{{\"{BRIDGE_AUTH_KEY}\":\"%s\",\"{TASKS_KEY}\":\"%s\"}}\\n' \
          \"$MESA_BRIDGE_TOKEN\" \"${{{CHAT_ENV}//[^A-Za-z0-9_-]/}}\" >&3\n\
          elif [ \"${{1:-}}\" = {kling_arg} ]; then\n\
-         printf '{{\"{BRIDGE_AUTH_KEY}\":\"%s\",\"{KLING_KEY}\":true,\"{KLING_CHAT_KEY}\":\"%s\"}}\\n' \
-         \"$MESA_BRIDGE_TOKEN\" \"${{{CHAT_ENV}//[^A-Za-z0-9_-]/}}\" >&3\n\
+         printf '{{\"{BRIDGE_AUTH_KEY}\":\"%s\",\"{KLING_KEY}\":true,\"{KLING_CHAT_KEY}\":\"%s\",\"{DEPTH_KEY}\":%s}}\\n' \
+         \"$MESA_BRIDGE_TOKEN\" \"${{{CHAT_ENV}//[^A-Za-z0-9_-]/}}\" \"$MESA_DEPTH\" >&3\n\
+         elif [ \"${{1:-}}\" = {agents_arg} ]; then\n\
+         printf '{{\"{BRIDGE_AUTH_KEY}\":\"%s\",\"{AGENTS_KEY}\":true,\"{KLING_CHAT_KEY}\":\"%s\",\"{DEPTH_KEY}\":%s}}\\n' \
+         \"$MESA_BRIDGE_TOKEN\" \"${{{CHAT_ENV}//[^A-Za-z0-9_-]/}}\" \"$MESA_DEPTH\" >&3\n\
          elif [ \"${{1:-}}\" = reddit ] || [ \"${{1:-}}\" = x ] || [ \"${{1:-}}\" = youtube ]; then\n\
-         printf '{{\"{BRIDGE_AUTH_KEY}\":\"%s\",\"{WEB_MCP_KEY}\":\"%s\"}}\\n' \
-         \"$MESA_BRIDGE_TOKEN\" \"$1\" >&3\n\
+         printf '{{\"{BRIDGE_AUTH_KEY}\":\"%s\",\"{WEB_MCP_KEY}\":\"%s\",\"{DEPTH_KEY}\":%s,\"{DELEGATE_MODE_KEY}\":\"%s\"}}\\n' \
+         \"$MESA_BRIDGE_TOKEN\" \"$1\" \"$MESA_DEPTH\" \"$MESA_DMODE\" >&3\n\
          elif [ -n \"${{MESA_PILOT_LAUNCH:-}}\" ]; then\n\
          printf '{{\"{BRIDGE_AUTH_KEY}\":\"%s\",\"{LAUNCH_ACK_KEY}\":\"%s\"}}\\n' \
          \"$MESA_BRIDGE_TOKEN\" \"$MESA_PILOT_LAUNCH\" >&3\n\
@@ -409,6 +473,33 @@ pub fn guest_bridge_script(port: u16, token: &str) -> String {
          wait \"$reader\" 2>/dev/null\n\
          exit 0\n"
     )
+}
+
+/// Answer MCP requests with an empty toolset when a server is disabled for delegated workers.
+fn handle_disabled_delegate_line(line: &str, server_name: &str) -> Option<String> {
+    let request: serde_json::Value = serde_json::from_str(line).ok()?;
+    let id = request.get("id").filter(|id| !id.is_null())?.clone();
+    let method = request.get("method").and_then(serde_json::Value::as_str)?;
+    let result = match method {
+        "initialize" => serde_json::json!({
+            "protocolVersion": "2024-11-05",
+            "capabilities": { "tools": { "listChanged": false } },
+            "serverInfo": { "name": server_name, "version": env!("CARGO_PKG_VERSION") },
+        }),
+        "ping" => serde_json::json!({}),
+        "tools/list" => serde_json::json!({ "tools": [] }),
+        "tools/call" => serde_json::json!({
+            "content": [{ "type": "text", "text": format!("{server_name} is disabled for delegated workers.") }],
+            "isError": true
+        }),
+        _ => {
+            let error = serde_json::json!({ "code": -32601, "message": format!("no {method}") });
+            return Some(
+                serde_json::json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string(),
+            );
+        }
+    };
+    Some(serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string())
 }
 
 /// Write `<rootfs>/usr/local/bin/mesa-pilot` (`0700`) for the bound port.
@@ -553,14 +644,21 @@ mod tests {
                 r#"{"mesa_bridge_auth":"deadbeef","mesa_kling":true}"#,
                 token
             ),
-            Some(BridgeAuth::Kling(String::new()))
+            Some(BridgeAuth::Kling(String::new(), 0))
+        );
+        assert_eq!(
+            parse_bridge_auth(
+                r#"{"mesa_bridge_auth":"deadbeef","mesa_agents":true,"mesa_chat":"s1","mesa_depth":1}"#,
+                token
+            ),
+            Some(BridgeAuth::Agents("s1".to_owned(), 1))
         );
         assert_eq!(
             parse_bridge_auth(
                 r#"{"mesa_bridge_auth":"deadbeef","mesa_web_mcp":"reddit"}"#,
                 token
             ),
-            Some(BridgeAuth::WebMcp(WebMcpSite::Reddit))
+            Some(BridgeAuth::WebMcp(WebMcpSite::Reddit, 0, String::new()))
         );
         // Missing, empty, wrong, truncated and over-long tokens are refused.
         for line in [
@@ -653,6 +751,68 @@ mod tests {
             .as_str()
             .expect("text");
         assert!(body.contains("980"));
+    }
+
+    #[tokio::test]
+    async fn delegate_depth_blocks_agents_and_kling_and_gates_web_mcp_to_research() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let pilot = Arc::new(PilotService::new(dir.path(), "com.thamir.mesa"));
+        let kling = Arc::new(KlingService::new(dir.path().to_path_buf()));
+        let transport: Arc<dyn crate::transport::Transport> =
+            Arc::new(crate::transport::RecordingTransport::new());
+        let web_mcp = Arc::new(WebMcpService::new(transport));
+        let agents = Arc::new(AgentsService::new(Arc::clone(&web_mcp)));
+        let (desk, _asks) = DeskPort::new();
+        let port = start_pilot_bridge_full(
+            Arc::clone(&pilot),
+            desk,
+            None,
+            Some(kling),
+            Some(web_mcp),
+            Some(agents),
+        )
+        .await
+        .expect("a port");
+        let script = dir.path().join("mesa-pilot");
+        std::fs::write(&script, guest_bridge_script(port, &pilot.bridge_token())).expect("a file");
+
+        let list_tools = async |arg: &str, depth: &str, mode: &str| {
+            let mut cmd = tokio::process::Command::new("bash");
+            cmd.arg(&script)
+                .arg(arg)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .kill_on_drop(true);
+            if !depth.is_empty() {
+                cmd.env(DELEGATE_DEPTH_ENV, depth);
+            }
+            if !mode.is_empty() {
+                cmd.env(DELEGATE_MODE_ENV, mode);
+            }
+            let mut cli = cmd.spawn().expect("starts");
+            let mut stdin = cli.stdin.take().expect("stdin");
+            stdin
+                .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n")
+                .await
+                .expect("written");
+            let mut answer = String::new();
+            let mut stdout = BufReader::new(cli.stdout.take().expect("stdout"));
+            stdout.read_line(&mut answer).await.expect("an answer");
+            let parsed: serde_json::Value = serde_json::from_str(&answer).expect("JSON");
+            parsed["result"]["tools"]
+                .as_array()
+                .map(Vec::len)
+                .unwrap_or(0)
+        };
+
+        // Top-level Orchestrator chat gets all 6 `mesa-agents` tools.
+        assert_eq!(list_tools(agents_mcp::ARGUMENT, "0", "").await, 6);
+        // Delegated worker (depth=1) gets 0 tools on `mesa-agents` and `mesa-kling`.
+        assert_eq!(list_tools(agents_mcp::ARGUMENT, "1", "research").await, 0);
+        assert_eq!(list_tools(kling_mcp::ARGUMENT, "1", "research").await, 0);
+        // Delegated worker gets `mesa-reddit` only in research mode, never in edit mode.
+        assert!(list_tools("reddit", "1", "research").await > 0);
+        assert_eq!(list_tools("reddit", "1", "edit").await, 0);
     }
 
     #[test]

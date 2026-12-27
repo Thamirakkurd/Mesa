@@ -15,7 +15,9 @@ use super::pages::effort_label;
 use super::{Page, Role};
 use crate::bridge;
 use crate::model::AppModel;
-use crate::ui::kit::parts::{FieldLabel, Group, GroupNote, Row, RowEnd, StepRow, SwitchRow};
+use crate::ui::kit::parts::{
+    FieldLabel, Group, GroupNote, Row, RowEnd, Segmented, StepRow, SwitchRow,
+};
 
 /// Apply one change to the local settings copy and persist the result.
 ///
@@ -35,8 +37,7 @@ pub(super) fn update(mut app: Signal<AppModel>, change: impl FnOnce(&mut Section
     bridge::send_body(ClientBody::SetSectionedSettings { settings: next });
 }
 
-/// Display label for one pipeline. The parallel-worktree variant keeps its
-/// internal name in storage, so its label spells out the mechanism.
+/// Display label for one pipeline (kept for backward-compatible sub-pages).
 pub(super) fn pipeline_label(pipeline: OrchestratorPipeline) -> &'static str {
     match pipeline {
         OrchestratorPipeline::ExecutorReview => "Executor + Review",
@@ -130,6 +131,7 @@ pub(super) fn chat_model_parts(app: &AppModel) -> (String, String) {
 }
 
 /// `(sub, effort_badge)` shown on one Orchestrator role row.
+#[allow(dead_code)]
 fn role_display(app: &AppModel, settings: &SectionedSettings, role: Role) -> (String, String) {
     let value = slot_value(app, settings, role);
     if value.is_empty() {
@@ -148,15 +150,18 @@ fn role_display(app: &AppModel, settings: &SectionedSettings, role: Role) -> (St
     split_role_display(&label)
 }
 
+#[allow(dead_code)]
 fn uses_planner(pipeline: OrchestratorPipeline) -> bool {
     pipeline != OrchestratorPipeline::ExecutorReview
 }
 
+#[allow(dead_code)]
 fn uses_reviewer(pipeline: OrchestratorPipeline) -> bool {
     pipeline != OrchestratorPipeline::PlannerExecutor
 }
 
 /// The roles the chosen pipeline and settings actually use.
+#[allow(dead_code)]
 fn active_roles(settings: &SectionedSettings) -> Vec<Role> {
     let mut roles = Vec::new();
     if uses_planner(settings.pipeline) {
@@ -173,6 +178,16 @@ fn active_roles(settings: &SectionedSettings) -> Vec<Role> {
     roles
 }
 
+const APPROVAL_MODES: [&str; 3] = ["per_model", "always", "auto"];
+const APPROVAL_LABELS: [&str; 3] = ["Per model", "Always ask", "Auto"];
+
+fn approval_index(mode: &str) -> usize {
+    APPROVAL_MODES
+        .iter()
+        .position(|candidate| *candidate == mode)
+        .unwrap_or(0)
+}
+
 #[component]
 pub fn OrchestratorBody(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
     let settings = app.read().sectioned_settings.clone();
@@ -181,114 +196,75 @@ pub fn OrchestratorBody(app: Signal<AppModel>, mut page: Signal<Page>) -> Elemen
         .notice
         .clone()
         .filter(|note| note.scope == "sections");
+    let (lead_name, lead_effort) = chat_model_parts(&app.read());
+    let lead_sub = if lead_name.is_empty() {
+        "Pick a model in the Single tab first".to_owned()
+    } else {
+        lead_name
+    };
+    let approval_selected = approval_index(&settings.approval_mode);
+    let approval_note = match settings.approval_mode.as_str() {
+        "always" => "Asks before every delegated batch.",
+        "auto" => "Delegates immediately without asking (respects your prompt).",
+        _ => "Asks once per model per chat (Allow for this chat / Allow once / Deny).",
+    };
     rsx! {
         div { class: "kit-page",
             if let Some(note) = notice {
                 p { class: if note.ok { "kit-note" } else { "kit-note warn" }, "{note.text}" }
             }
-            FieldLabel { text: "Pipeline".to_owned() }
+            FieldLabel { text: "Coordinator (V3)".to_owned() }
             Group {
                 Row {
-                    label: pipeline_label(settings.pipeline).to_owned(),
+                    label: "Lead model".to_owned(),
+                    sub: lead_sub,
+                    value: lead_effort,
                     end: RowEnd::Chevron,
-                    on_tap: move |_| page.set(Page::Pipeline),
+                    on_tap: move |_| page.set(Page::Effort),
                 }
             }
-            FieldLabel { text: "Models".to_owned() }
-            Group {
-                SwitchRow {
-                    label: "Different model per role".to_owned(),
-                    sub: "Off uses the chat model for every role".to_owned(),
-                    on: settings.role_routing,
-                    on_toggle: move |_| update(app, |next| next.role_routing = !next.role_routing),
-                }
-                if settings.role_routing {
-                    {role_rows(app, page, &settings)}
+            GroupNote {
+                text: "Chat normally. Tell the Coordinator whenever you want other models to help — e.g. parallel DeepSeek research on OpenCode Go, Planner→Executor→Reviewer→Fixer roles, or Table mode with a referee."
+                    .to_owned(),
+            }
+            FieldLabel { text: "Delegation approval".to_owned() }
+            div { class: "kit-pad",
+                Segmented {
+                    options: APPROVAL_LABELS.iter().map(|s| (*s).to_owned()).collect(),
+                    selected: approval_selected,
+                    label: "Delegation approval".to_owned(),
+                    on_select: move |index: usize| {
+                        if let Some(mode) = APPROVAL_MODES.get(index) {
+                            let mode = (*mode).to_owned();
+                            update(app, |next| next.approval_mode = mode);
+                        }
+                    },
                 }
             }
+            GroupNote { text: approval_note.to_owned() }
             FieldLabel { text: "Behaviour".to_owned() }
-            BehaviourGroup { app, settings: settings.clone() }
-        }
-    }
-}
-
-/// One row per role the pipeline uses; each opens the role page.
-fn role_rows(
-    app: Signal<AppModel>,
-    mut page: Signal<Page>,
-    settings: &SectionedSettings,
-) -> Element {
-    let roles = active_roles(settings);
-    let rows: Vec<(Role, String, String)> = roles
-        .into_iter()
-        .map(|role| {
-            let (sub, effort) = role_display(&app.read(), settings, role);
-            (role, sub, effort)
-        })
-        .collect();
-    rsx! {
-        for (role, sub, effort) in rows {
-            Row {
-                key: "{role.title()}",
-                label: role.title().to_owned(),
-                sub,
-                value: effort,
-                end: RowEnd::Chevron,
-                on_tap: move |_| page.set(Page::Role(role)),
-            }
-        }
-    }
-}
-
-/// Auto-run, auto-fix, fix cycles, read-only and parallel steps.
-#[component]
-fn BehaviourGroup(app: Signal<AppModel>, settings: SectionedSettings) -> Element {
-    rsx! {
-        Group {
-            SwitchRow {
-                label: "Run without approval".to_owned(),
-                sub: "Off pauses at the plan for you to approve".to_owned(),
-                on: settings.auto_run,
-                on_toggle: move |_| update(app, |next| next.auto_run = !next.auto_run),
-            }
-            SwitchRow {
-                label: "Fix review findings".to_owned(),
-                sub: "Blocking findings go back to a fixer".to_owned(),
-                on: settings.auto_fix,
-                on_toggle: move |_| update(app, |next| next.auto_fix = !next.auto_fix),
-            }
-            if settings.auto_fix {
-                {fix_cycles_row(app, &settings)}
-            }
-            SwitchRow {
-                label: "Read-only".to_owned(),
-                sub: "No file writes and no merges".to_owned(),
-                on: settings.read_only,
-                on_toggle: move |_| update(app, |next| next.read_only = !next.read_only),
-            }
-            if settings.pipeline == OrchestratorPipeline::Sectioned {
+            Group {
                 {parallel_row(app, &settings)}
+                SwitchRow {
+                    label: "Research mode".to_owned(),
+                    sub: "Allow Reddit, X & YouTube MCPs for Coordinator & research workers"
+                        .to_owned(),
+                    on: settings.research_mode,
+                    on_toggle: move |_| {
+                        update(app, |next| next.research_mode = !next.research_mode);
+                    },
+                }
+                SwitchRow {
+                    label: "Read-only delegates".to_owned(),
+                    sub: "Workers can only research — no worktree edits or merges".to_owned(),
+                    on: settings.read_only,
+                    on_toggle: move |_| update(app, |next| next.read_only = !next.read_only),
+                }
             }
-        }
-        GroupNote { text: "Changes save as you make them.".to_owned() }
-    }
-}
-
-fn fix_cycles_row(app: Signal<AppModel>, settings: &SectionedSettings) -> Element {
-    let value = settings.max_fix_cycles;
-    rsx! {
-        StepRow {
-            label: "Fix cycles".to_owned(),
-            sub: "At most this many review and fix rounds".to_owned(),
-            value,
-            can_decrease: value > 1,
-            can_increase: value < 5,
-            on_decrease: move |_| update(app, |next| {
-                next.max_fix_cycles = next.max_fix_cycles.saturating_sub(1).clamp(1, 5);
-            }),
-            on_increase: move |_| update(app, |next| {
-                next.max_fix_cycles = (next.max_fix_cycles + 1).clamp(1, 5);
-            }),
+            GroupNote {
+                text: "Approved edit workers run in isolated git worktrees and merge automatically after the Coordinator reviews the diff."
+                    .to_owned(),
+            }
         }
     }
 }
@@ -297,8 +273,8 @@ fn parallel_row(app: Signal<AppModel>, settings: &SectionedSettings) -> Element 
     let value = settings.parallel_concurrency;
     rsx! {
         StepRow {
-            label: "Parallel steps".to_owned(),
-            sub: "Worktrees in flight at once".to_owned(),
+            label: "Max parallel workers".to_owned(),
+            sub: "Up to 4 API workers or 2 CLI harnesses at once".to_owned(),
             value,
             can_decrease: value > 1,
             can_increase: value < 6,

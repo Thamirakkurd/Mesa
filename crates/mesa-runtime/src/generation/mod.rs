@@ -34,6 +34,7 @@ use mesa_proto::{HarnessId, MessageStatus, PlanLimit, ToolCallDelta};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use crate::agents::AgentsService;
 use crate::config::GEN_IDLE_TIMEOUT;
 use crate::harness::Steer;
 use crate::kling::KlingService;
@@ -141,6 +142,8 @@ pub struct GenerationJob {
     pub kling: Option<Arc<KlingService>>,
     /// In-process Reddit/X/YouTube WebView research MCP service.
     pub web_mcp: Option<Arc<WebMcpService>>,
+    /// In-process Orchestrator V3 (`mesa-agents`) delegation service.
+    pub agents: Option<Arc<AgentsService>>,
     /// Local GGUF auto-start handle (`local-gguf` turns only): ensures the
     /// managed `llama-server` is healthy before the first stream and
     /// refreshes its idle timer.
@@ -205,6 +208,7 @@ pub async fn run_generation(job: GenerationJob) {
         pilot,
         kling,
         web_mcp,
+        agents,
         local_llm,
         unattended,
         words,
@@ -236,6 +240,7 @@ pub async fn run_generation(job: GenerationJob) {
                         pilot,
                         kling,
                         web_mcp,
+                        agents,
                         chat_session_id: request.session_id.clone(),
                     },
                     unattended,

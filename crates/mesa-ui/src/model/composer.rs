@@ -95,12 +95,9 @@ impl AppModel {
         self.attachments = items;
     }
 
-    /// Current composer mode derived from the persisted Orchestrator switch
-    /// and the local Table flag (they are kept mutually exclusive).
+    /// Current composer mode: Single Agent (plain chat) or Orchestrator V3.
     pub fn composer_mode(&self) -> ComposerMode {
-        if self.table_mode {
-            ComposerMode::Table
-        } else if self.sectioned_settings.enabled {
+        if self.sectioned_settings.enabled {
             ComposerMode::Orchestrator
         } else {
             ComposerMode::Single

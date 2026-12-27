@@ -235,7 +235,7 @@ fn deleting_a_project_nulls_its_session_links() {
 #[test]
 fn fresh_store_has_current_version_and_seeded_providers() {
     let store = SqliteStore::open_in_memory().unwrap();
-    assert_eq!(SCHEMA_VERSION, 27);
+    assert_eq!(SCHEMA_VERSION, 28);
     assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
     let configs = store.list_provider_configs().unwrap();
     let ids: Vec<_> = configs.iter().map(|c| c.provider_id.as_str()).collect();
@@ -660,6 +660,16 @@ fn builtin_mesa_pilot_is_seeded_and_cannot_be_deleted() {
         assert!(!store.delete_mcp_server(id).unwrap());
     }
 
+    let agents = servers
+        .iter()
+        .find(|row| row.id == "builtin-mesa-agents")
+        .expect("builtin-mesa-agents row");
+    assert_eq!(agents.name, "mesa-agents");
+    assert_eq!(agents.args, vec!["agents".to_owned()]);
+    assert!(agents.builtin);
+    assert!(agents.enabled);
+    assert!(!store.delete_mcp_server("builtin-mesa-agents").unwrap());
+
     assert!(store
         .toggle_mcp_server("builtin-mesa-pilot", true, 100)
         .unwrap());
@@ -674,7 +684,7 @@ fn builtin_mesa_pilot_is_seeded_and_cannot_be_deleted() {
     );
     assert!(!store.delete_mcp_server("builtin-mesa-pilot").unwrap());
     assert!(!store.delete_mcp_server("builtin-mesa-kling").unwrap());
-    assert_eq!(store.list_mcp_servers().unwrap().len(), 5);
+    assert_eq!(store.list_mcp_servers().unwrap().len(), 6);
     assert!(!store.delete_mcp_server("missing").unwrap());
     assert!(!store.toggle_mcp_server("missing", false, 200).unwrap());
 }
@@ -686,7 +696,7 @@ fn mcp_server_crud_never_persists_a_secret_value() {
     store.save_mcp_server(&server, 100).unwrap();
 
     let listed = store.list_mcp_servers().unwrap();
-    assert_eq!(listed.len(), 6);
+    assert_eq!(listed.len(), 7);
     let saved = listed.iter().find(|row| row.id == "mcp-a").unwrap();
     assert_eq!(saved.args, server.args);
     assert_eq!(saved.env[0].value, "debug");
@@ -712,7 +722,7 @@ fn mcp_server_crud_never_persists_a_secret_value() {
     server.enabled = false;
     store.save_mcp_server(&server, 200).unwrap();
     let listed = store.list_mcp_servers().unwrap();
-    assert_eq!(listed.len(), 6);
+    assert_eq!(listed.len(), 7);
     let updated = listed.iter().find(|row| row.id == "mcp-a").unwrap();
     assert_eq!(updated.name, "filesystem-2");
     assert!(!updated.enabled);
@@ -729,7 +739,7 @@ fn mcp_server_crud_never_persists_a_secret_value() {
     );
     assert!(store.delete_mcp_server("mcp-a").unwrap());
     assert!(!store.delete_mcp_server("mcp-a").unwrap());
-    assert_eq!(store.list_mcp_servers().unwrap().len(), 5);
+    assert_eq!(store.list_mcp_servers().unwrap().len(), 6);
 }
 
 #[test]
@@ -810,6 +820,8 @@ fn sectioned_settings_persist_and_clamp_concurrency() {
         executor_model: "executor-x".to_owned(),
         reviewer_model: "reviewer-x".to_owned(),
         fallback_model: "fallback-x".to_owned(),
+        research_mode: true,
+        approval_mode: "auto".to_owned(),
         ..SectionedSettings::default()
     };
     store.set_sectioned_settings(&settings).unwrap();
@@ -817,6 +829,8 @@ fn sectioned_settings_persist_and_clamp_concurrency() {
     assert_eq!(loaded.concurrency, 6);
     assert!(!loaded.auto_run);
     assert!(loaded.role_routing);
+    assert!(loaded.research_mode);
+    assert_eq!(loaded.approval_mode, "auto");
     assert_eq!(loaded.planner_model, "planner-x");
     assert_eq!(loaded.executor_model, "executor-x");
     assert_eq!(loaded.reviewer_model, "reviewer-x");

@@ -19,9 +19,14 @@ impl Session {
             ClientBody::CancelSectionedRun { run_id } => self.cancel_run(&run_id).await,
             ClientBody::SetSectionedSettings { settings } => {
                 let settings = settings.normalized();
+                let mcp_changed = self.section.settings.enabled != settings.enabled
+                    || self.section.settings.research_mode != settings.research_mode;
                 self.section.settings = settings.clone();
                 let value_json = serde_json::to_string(&settings).unwrap_or_default();
                 self.conv(ConvCmd::SetSectionedSettings(settings));
+                if mcp_changed {
+                    self.sync_mcp_configs().await;
+                }
                 if value_json.is_empty() {
                     self.send_app_snapshot().await;
                 } else {
@@ -1145,6 +1150,7 @@ impl Session {
             pilot: None,
             kling: None,
             web_mcp: None,
+            agents: None,
             local_llm,
             unattended: true,
             words: None,

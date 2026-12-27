@@ -2,7 +2,7 @@
 //! that is mic, send or stop depending on the moment.
 
 use dioxus::prelude::*;
-use mesa_proto::{AttachmentSummary, ClientBody, Notice, OrchestratorPipeline};
+use mesa_proto::{AttachmentSummary, ClientBody};
 
 use crate::bridge;
 use crate::model::{AppModel, ComposerMode};
@@ -16,9 +16,6 @@ const INPUT_ID: &str = "composer-input";
 const SCROLLER_ID: &str = "chat-scroller";
 /// The engine keeps an unused connection for 15 s.
 const LINE_STAYS_OPEN_MS: f64 = 12_000.0;
-
-/// Attachments cannot ride Orchestrator/Table runs (no wire field for them).
-const NO_RUN_ATTACHMENTS: &str = "Attachments aren't supported in Orchestrator/Table yet";
 
 /// Resize the composer textarea after a programmatic draft change: once now
 /// and once after the next frame, when the new value has reached the DOM.
@@ -39,16 +36,6 @@ fn compact_model_label(label: &str) -> String {
         parts[1..].join(" · ")
     } else {
         mesa_proto::short_name(label).to_owned()
-    }
-}
-
-/// `Auto-fix N` / Read-only / pipeline summary for the Orchestrator badge.
-fn pipeline_badge_label(pipeline: OrchestratorPipeline) -> &'static str {
-    match pipeline {
-        OrchestratorPipeline::ExecutorReview => "Executor + Review",
-        OrchestratorPipeline::PlannerExecutor => "Planner + Executor",
-        OrchestratorPipeline::PlannerExecutorReviewer => "Planner + Executor + Reviewer",
-        OrchestratorPipeline::Sectioned => "Parallel worktrees",
     }
 }
 
@@ -184,23 +171,20 @@ fn ModelChips(
     /// A model works. It cannot change in the middle.
     locked: bool,
 ) -> Element {
+    let model_label = compact_model_label(&app.read().selection_label());
     let label = match mode {
-        ComposerMode::Single => compact_model_label(&app.read().selection_label()),
-        other => other.segment().to_owned(),
+        ComposerMode::Single => model_label,
+        ComposerMode::Orchestrator => format!("Orchestrator · {model_label}"),
+        ComposerMode::Table => "Table".to_owned(),
     };
     let chip_class = if mode == ComposerMode::Orchestrator {
         "chip model-chip orchestrator"
     } else {
         "chip model-chip"
     };
-    let badge = (mode == ComposerMode::Orchestrator).then(|| {
-        let settings = app.read().sectioned_settings.clone();
-        (
-            pipeline_badge_label(settings.pipeline),
-            settings.read_only,
-            settings.auto_fix.then_some(settings.max_fix_cycles),
-        )
-    });
+    let settings = app.read().sectioned_settings.clone();
+    let show_research = settings.research_mode;
+    let show_read_only = mode == ComposerMode::Orchestrator && settings.read_only;
     rsx! {
         div { class: "composer-chips",
             button {
@@ -217,14 +201,13 @@ fn ModelChips(
                 span { class: "chip-label", "{label}" }
                 Icon { name: IconName::ChevronDown, size: 12 }
             }
-            if let Some((pipeline, read_only, auto_fix)) = badge {
-                span { class: "composer-mode-badge", title: "Orchestrator pipeline",
-                    span { "{pipeline}" }
-                    if read_only {
-                        span { title: "Read-only", "🔒 Read-only" }
+            if show_research || show_read_only {
+                span { class: "composer-mode-badge", title: "Active mode flags",
+                    if show_research {
+                        span { title: "Research mode on", "Research" }
                     }
-                    if let Some(cycles) = auto_fix {
-                        span { "Auto-fix {cycles}" }
+                    if show_read_only {
+                        span { title: "Read-only delegates", "🔒 Read-only" }
                     }
                 }
             }
@@ -630,40 +613,10 @@ fn cancel_generation(app: Signal<AppModel>) {
     bridge::send_body(ClientBody::CancelGeneration { session_id });
 }
 
-fn submit_message(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>, mode: ComposerMode) {
-    // Send follows the pill mode: Orchestrator and Table runs consume the
-    // draft as their prompt; Single Agent sends a plain chat turn below.
-    // Orchestrator Mode always starts an Orchestrator run — never a plain
-    // chat turn on the top picker. The daemon resolves every role
-    // (Planner/Executor/Reviewer/Fixer) from the persisted role routing
-    // and dispatches each on its own provider (`resolve_role` +
-    // `spawn_section`), so no CLI harness needs to be selected: an API
-    // selection (e.g. Muse Ember) runs the API tool loop, a harness
-    // selection spawns the harness. Role-routed models therefore win
-    // over the top picker here.
-    if mode != ComposerMode::Single && !app.read().attachments.is_empty() {
-        // Keep the chips staged: dropping them silently would lose them.
-        app.write().notice = Some(Notice {
-            scope: "composer".to_owned(),
-            ok: false,
-            text: NO_RUN_ATTACHMENTS.to_owned(),
-        });
-        return;
-    }
-    match mode {
-        ComposerMode::Table => {
-            start_table_run(app, overlay);
-            return;
-        }
-        ComposerMode::Orchestrator => {
-            // An unset model is auto-selected inside start_orchestrator_run
-            // (first configured model) — never silently drop the send or
-            // just reopen a picker with no explanation.
-            start_orchestrator_run(app);
-            return;
-        }
-        ComposerMode::Single => {}
-    }
+fn submit_message(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>, _mode: ComposerMode) {
+    // Both Single and Orchestrator V3 run as normal multi-turn chats on the
+    // selected Lead model (with full attachment & streaming support). In
+    // Orchestrator mode, the daemon injects `mesa-agents` automatically.
     let draft_text = app.read().draft.clone();
     let Some(fields) = turn_fields(&app, &draft_text, Some(&mut overlay)) else {
         return;
@@ -707,114 +660,6 @@ pub(crate) fn send_words(app: Signal<AppModel>, mut overlay: Signal<Overlay>, wo
     });
     bridge::scroll_chat_to_bottom(SCROLLER_ID);
     true
-}
-
-/// Send the draft as an Orchestrator Mode run. Provider/model ride along
-/// as the run defaults; the daemon resolves each role from the role
-/// routing and dispatches API or harness per ref. This is an explicit
-/// send of the current draft, so it clears it like the other submit paths.
-fn start_orchestrator_run(mut app: Signal<AppModel>) {
-    let draft_text = app.read().draft.clone();
-    if draft_text.trim().is_empty() {
-        write_first_notice(app);
-        return;
-    }
-    // Never drop a send silently: when no model is selected, pick the first
-    // usable model automatically (skipping the "Default" placeholder at
-    // index 0), and say so in place. Role pickers encode
-    // `<provider_id>::<model_id>`; decode it back into the selection pair.
-    if app.read().selection.model_id.is_empty() {
-        let fallback =
-            app.read()
-                .role_model_options()
-                .into_iter()
-                .nth(1)
-                .and_then(|(value, _label)| {
-                    value
-                        .split_once("::")
-                        .map(|(p, m)| (p.to_owned(), m.to_owned()))
-                });
-        match fallback {
-            Some((provider_id, model_id)) => {
-                let mut state = app.write();
-                state.selection.provider_id = provider_id;
-                state.selection.model_id = model_id;
-                state.notice = Some(Notice {
-                    scope: "composer".to_owned(),
-                    ok: true,
-                    text: "No model was selected — using your first configured model".to_owned(),
-                });
-            }
-            None => {
-                app.write().notice = Some(Notice {
-                    scope: "composer".to_owned(),
-                    ok: false,
-                    text:
-                        "Select a model in Orchestrator mode — open Providers & Models to add one"
-                            .to_owned(),
-                });
-                return;
-            }
-        }
-    }
-    let Some(fields) = turn_fields(&app, &draft_text, None) else {
-        write_first_notice(app);
-        return;
-    };
-    bridge::send_body(ClientBody::StartSectionedTurn {
-        session_id: fields.session_id,
-        prompt: fields.text,
-        provider_id: fields.provider_id,
-        model_id: fields.model_id,
-        // Plan up to six parallel worktrees; how many run at once is the
-        // persisted concurrency wave size, not the plan size.
-        section_count: 6,
-    });
-    app.write().clear_draft();
-    autosize_composer();
-}
-
-/// Say why an empty Orchestrator/Table send did nothing.
-fn write_first_notice(mut app: Signal<AppModel>) {
-    app.write().notice = Some(Notice {
-        scope: "composer".to_owned(),
-        ok: false,
-        text: "Write a message first".to_owned(),
-    });
-}
-
-/// Send the draft as a Table Mode run with the seats/Chair/toggles configured
-/// in the Table sheet. An incomplete configuration opens that sheet (with the
-/// exact validation message) instead of dropping the draft.
-fn start_table_run(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>) {
-    let draft_text = app.read().draft.clone();
-    if draft_text.trim().is_empty() {
-        write_first_notice(app);
-        return;
-    }
-    let (session_id, start) = {
-        let state = app.read();
-        (
-            state.active_session_id.clone().unwrap_or_default(),
-            state.table_start(draft_text.trim().to_owned()),
-        )
-    };
-    // A fresh "New chat" has no session yet: the daemon creates and
-    // selects one on first send (like Single mode) and broadcasts a
-    // snapshot, so only validate the Table payload here.
-    let rejection = start.validate().err().map(str::to_owned);
-    if let Some(message) = rejection {
-        app.write().notice = Some(Notice {
-            scope: "table".to_owned(),
-            ok: false,
-            text: message,
-        });
-        overlay.set(Overlay::ModelPicker);
-        return;
-    }
-    bridge::send_body(ClientBody::StartTableTurn { session_id, start });
-    app.write().clear_draft();
-    autosize_composer();
 }
 
 /// Say what is written to the model that works, or keep it for afterwards.

@@ -23,13 +23,13 @@ use super::schema::{
     MIGRATION_V1, MIGRATION_V10, MIGRATION_V11, MIGRATION_V12, MIGRATION_V13, MIGRATION_V14,
     MIGRATION_V15, MIGRATION_V16, MIGRATION_V17, MIGRATION_V18, MIGRATION_V19, MIGRATION_V2,
     MIGRATION_V20, MIGRATION_V21, MIGRATION_V22, MIGRATION_V23, MIGRATION_V24, MIGRATION_V25,
-    MIGRATION_V26, MIGRATION_V27, MIGRATION_V3, MIGRATION_V4, MIGRATION_V5, MIGRATION_V6,
-    MIGRATION_V7, MIGRATION_V8, MIGRATION_V9, UPSERT_META,
+    MIGRATION_V26, MIGRATION_V27, MIGRATION_V28, MIGRATION_V3, MIGRATION_V4, MIGRATION_V5,
+    MIGRATION_V6, MIGRATION_V7, MIGRATION_V8, MIGRATION_V9, UPSERT_META,
 };
 use super::SqliteStore;
 
 /// Current on-disk schema version.
-pub const SCHEMA_VERSION: i64 = 27;
+pub const SCHEMA_VERSION: i64 = 28;
 
 /// `app_meta` key recording whether the V17 FTS5 index was created.
 const FTS_AVAILABLE_KEY: &str = "fts_available";
@@ -77,6 +77,7 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), StoreError> {
         (25_i64, MIGRATION_V25),
         (26_i64, MIGRATION_V26),
         (27_i64, MIGRATION_V27),
+        (28_i64, MIGRATION_V28),
     ] {
         if user_version(conn)? < version {
             // V12 rebuilds `sessions`, which `messages` references: disabling
@@ -126,6 +127,9 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), StoreError> {
             }
             if version == 17 {
                 record_fts_availability(&tx, fts_ready && messages_present)?;
+            }
+            if version == 28 {
+                add_orchestrator_v3_columns(&tx)?;
             }
             tx.pragma_update(None, "user_version", version)?;
             tx.commit()?;
@@ -412,6 +416,40 @@ fn backfill_orchestrator_settings(
              role_quota_fallback = NULLIF(fallback_model, '') WHERE id = 1",
             [],
         )?;
+    }
+    Ok(())
+}
+
+/// Add V28's `research_mode` and `approval_mode` columns to `sectioned_settings`
+/// when missing so migration replays stay idempotent.
+fn add_orchestrator_v3_columns(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    let table_present: Option<i64> = tx
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sectioned_settings'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if table_present.is_none() {
+        return Ok(());
+    }
+    let present = sectioned_settings_columns(tx)?;
+    let columns: [(&str, &str); 2] = [
+        (
+            "research_mode",
+            "ALTER TABLE sectioned_settings ADD COLUMN research_mode \
+             INTEGER NOT NULL DEFAULT 0",
+        ),
+        (
+            "approval_mode",
+            "ALTER TABLE sectioned_settings ADD COLUMN approval_mode \
+             TEXT NOT NULL DEFAULT 'per_model'",
+        ),
+    ];
+    for (name, ddl) in columns {
+        if !present.iter().any(|column| column == name) {
+            tx.execute(ddl, [])?;
+        }
     }
     Ok(())
 }

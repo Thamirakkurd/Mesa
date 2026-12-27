@@ -527,17 +527,26 @@ impl Session {
         set
     }
 
-    /// Collect enabled in-process Kling and WebView research MCP tool schemas for API providers.
+    /// Collect enabled in-process Kling, Research (when Research mode is ON),
+    /// and Orchestrator V3 (`mesa-agents`, when Orchestrator mode is active) MCP schemas.
     async fn builtin_api_mcp_defs(&self) -> Vec<McpToolDef> {
         let Some(data) = self.load_app_data().await else {
             return Vec::new();
         };
+        let research_on = self.section.settings.research_mode;
+        let orchestrator_on = self.section.settings.enabled;
         let mut defs = Vec::new();
         for server in data.mcp_servers.iter().filter(|s| s.enabled) {
             if server.is_kling() {
                 defs.extend(crate::kling::mcp::api_tool_defs(&self.shared.kling()).await);
+            } else if server.is_agents() {
+                if orchestrator_on {
+                    defs.extend(crate::agents::mcp::api_tool_defs());
+                }
             } else if let Some(site) = crate::web_mcp::WebMcpSite::from_server_id(&server.id) {
-                defs.extend(crate::web_mcp::mcp::api_tool_defs(site));
+                if research_on {
+                    defs.extend(crate::web_mcp::mcp::api_tool_defs(site));
+                }
             }
         }
         defs
@@ -665,6 +674,7 @@ impl Session {
         let pilot = tool_workspace.as_ref().map(|_| self.shared.pilot());
         let kling = Some(self.shared.kling());
         let web_mcp = Some(self.shared.web_mcp());
+        let agents = self.section.settings.enabled.then(|| self.shared.agents());
         // A model without tools has no steps between which it could read anything.
         let has_steps = |set: &ToolSet| !set.only_desk || !set.mcp.is_empty();
         let words = request.tool_set.as_ref().is_some_and(has_steps).then(|| {
@@ -686,6 +696,7 @@ impl Session {
             pilot,
             kling,
             web_mcp,
+            agents,
             local_llm,
             unattended: false,
             words,
@@ -695,6 +706,7 @@ impl Session {
 
     /// Cancel every generation belonging to one session; finalization follows.
     pub(super) fn on_cancel_generation(&self, session_id: &str) {
+        self.shared.agents().cancel_chat_workers(session_id);
         for gen in self
             .gens
             .values()
@@ -706,6 +718,7 @@ impl Session {
 
     /// Drop a deleted session's live turns without finalizing cascaded rows.
     pub(super) fn drop_session_generations(&mut self, session_id: &str) {
+        self.shared.agents().cancel_chat_workers(session_id);
         self.open_cli.take_if(|cli| cli.session_id == session_id);
         let ids: Vec<String> = self
             .gens

@@ -6,7 +6,7 @@ use super::pages::effort_label;
 use super::rows::{model_count_label, pick_groups, PickRow};
 use super::Page;
 use crate::model::AppModel;
-use crate::ui::kit::parts::{FieldLabel, Group, Row, RowEnd};
+use crate::ui::kit::parts::{FieldLabel, Group, GroupNote, Row, RowEnd, SwitchRow};
 use crate::ui::shell::nav::{Nav, SettingsPage};
 use crate::ui::shell::overlay::Overlay;
 
@@ -21,6 +21,7 @@ pub fn SingleBody(
     let effort = effort_label(&app.read());
     let active_provider = app.read().selection.provider_id.clone();
     let active_label = app.read().selection_label();
+    let research_mode = app.read().sectioned_settings.research_mode;
     rsx! {
         div { class: "kit-page",
             if groups.is_empty() {
@@ -76,6 +77,23 @@ pub fn SingleBody(
                         on_tap: move |_| page.set(Page::Effort),
                     }
                 }
+            }
+            FieldLabel { text: "Research".to_owned() }
+            Group {
+                SwitchRow {
+                    label: "Research mode".to_owned(),
+                    sub: "Enable Reddit, X & YouTube MCPs (off saves tokens)".to_owned(),
+                    on: research_mode,
+                    on_toggle: move |_| {
+                        super::orchestrator::update(app, |next| {
+                            next.research_mode = !next.research_mode;
+                        });
+                    },
+                }
+            }
+            GroupNote {
+                text: "Off hides research MCP tool schemas so normal coding chats use fewer tokens."
+                    .to_owned(),
             }
         }
     }
