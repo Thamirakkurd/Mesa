@@ -100,6 +100,9 @@ class WebMcpSheet(private val activity: Activity) {
         var webView: WebView? = null
         var loadedOnce = false
         var originReady = false
+        var xBusy = false
+        var xActiveReqId = ""
+        var xWatchdog: Runnable? = null
         var subtitle = site.defaultSubtitle
         val queuedRpcs = ArrayDeque<PendingRpc>()
     }
@@ -158,7 +161,10 @@ class WebMcpSheet(private val activity: Activity) {
         val view = ensureWebView(slot)
         val rpc = PendingRpc(reqId, site, action, args)
         if (site == Site.X) {
-            executeXRpc(slot, view, rpc)
+            slot.queuedRpcs.addLast(rpc)
+            if (!slot.xBusy) {
+                pumpNextXRpc(slot, view)
+            }
             return
         }
         if (slot.originReady && isSiteUrl(site, view.url)) {
@@ -236,6 +242,7 @@ class WebMcpSheet(private val activity: Activity) {
         }
         slot.loadedOnce = false
         slot.originReady = false
+        resetXQueueState(slot)
         slot.subtitle = "Signed out"
         failQueuedRpcs(slot, "Signed out of ${site.title}")
     }
@@ -297,6 +304,7 @@ class WebMcpSheet(private val activity: Activity) {
             slot.webView = null
             slot.loadedOnce = false
             slot.originReady = false
+            resetXQueueState(slot)
         }
         container?.let { (it.parent as? ViewGroup)?.removeView(it) }
         bgHolder?.let { (it.parent as? ViewGroup)?.removeView(it) }
@@ -485,6 +493,15 @@ class WebMcpSheet(private val activity: Activity) {
         }
         if (!isPopup) {
             view.addJavascriptInterface(SiteJsBridge(slot.site), "MesaWebMcp")
+            if (slot.site == Site.X &&
+                WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+            ) {
+                WebViewCompat.addDocumentStartJavaScript(
+                    view,
+                    X_OBSERVER_JS,
+                    setOf("https://x.com", "https://twitter.com"),
+                )
+            }
         }
         view.webChromeClient = object : WebChromeClient() {
             override fun onCreateWindow(
@@ -525,6 +542,25 @@ class WebMcpSheet(private val activity: Activity) {
                 return true
             }
 
+            override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                if (isPopup) return
+                if (slot.site == Site.X && isSiteUrl(slot.site, url)) {
+                    view.evaluateJavascript(X_OBSERVER_JS, null)
+                }
+            }
+
+            override fun onPageCommitVisible(view: WebView, url: String?) {
+                if (isPopup) return
+                if (isSiteUrl(slot.site, url)) {
+                    slot.originReady = true
+                    if (slot.site == Site.X) {
+                        view.evaluateJavascript(X_OBSERVER_JS, null)
+                    } else {
+                        drainQueuedRpcs(slot, view)
+                    }
+                }
+            }
+
             override fun onPageFinished(view: WebView, url: String?) {
                 if (isPopup) return
                 if (isSiteUrl(slot.site, url)) {
@@ -533,7 +569,9 @@ class WebMcpSheet(private val activity: Activity) {
                         view.evaluateJavascript(X_OBSERVER_JS, null)
                     }
                     probeSiteStatus(slot, view)
-                    drainQueuedRpcs(slot, view)
+                    if (slot.site != Site.X) {
+                        drainQueuedRpcs(slot, view)
+                    }
                 }
             }
 
@@ -566,6 +604,7 @@ class WebMcpSheet(private val activity: Activity) {
                     slot.webView = null
                     slot.loadedOnce = false
                     slot.originReady = false
+                    resetXQueueState(slot)
                     failQueuedRpcs(slot, "${slot.site.title} WebView restarted; retry the call")
                 }
                 return true
@@ -626,10 +665,35 @@ class WebMcpSheet(private val activity: Activity) {
         view.evaluateJavascript(script, null)
     }
 
+    private fun resetXQueueState(slot: SiteSlot) {
+        slot.xWatchdog?.let { mainHandler.removeCallbacks(it) }
+        slot.xWatchdog = null
+        slot.xBusy = false
+        slot.xActiveReqId = ""
+    }
+
+    private fun pumpNextXRpc(slot: SiteSlot, view: WebView) {
+        if (slot.xBusy) return
+        val rpc = slot.queuedRpcs.removeFirstOrNull() ?: return
+        slot.xBusy = true
+        slot.xActiveReqId = rpc.reqId
+        val watchdog = Runnable {
+            if (slot.xActiveReqId == rpc.reqId) {
+                resetXQueueState(slot)
+                slot.webView?.let { pumpNextXRpc(slot, it) }
+            }
+        }
+        slot.xWatchdog = watchdog
+        mainHandler.postDelayed(watchdog, X_RPC_WATCHDOG_MS)
+        executeXRpc(slot, view, rpc)
+    }
+
     private fun executeXRpc(slot: SiteSlot, view: WebView, rpc: PendingRpc) {
         val targetUrl = buildXUrl(rpc.action, rpc.args)
         if (targetUrl == null) {
             MesaNative.nativeWebMcpRpcResult(rpc.reqId, false, "invalid X arguments for ${rpc.action}")
+            resetXQueueState(slot)
+            pumpNextXRpc(slot, view)
             return
         }
         slot.loadedOnce = true
@@ -642,7 +706,8 @@ class WebMcpSheet(private val activity: Activity) {
             val current = slot.webView
             if (current == null) {
                 MesaNative.nativeWebMcpRpcResult(rpc.reqId, false, "X WebView unavailable")
-            } else {
+                resetXQueueState(slot)
+            } else if (slot.xActiveReqId == rpc.reqId) {
                 val script = "$X_OBSERVER_JS\n$X_RPC_LIB\nwindow.__mesaXRpc($reqJson, $actionJson, $argsJson);"
                 current.evaluateJavascript(script, null)
             }
@@ -737,12 +802,22 @@ class WebMcpSheet(private val activity: Activity) {
                 payload
             }
             MesaNative.nativeWebMcpRpcResult(reqId, ok, bounded)
+            if (site == Site.X) {
+                mainHandler.post {
+                    val slot = slots.getValue(Site.X)
+                    if (slot.xActiveReqId == reqId) {
+                        resetXQueueState(slot)
+                        slot.webView?.let { pumpNextXRpc(slot, it) }
+                    }
+                }
+            }
         }
     }
 
     companion object {
         private const val TAG = "WebMcpSheet"
         private const val X_NAV_SETTLE_MS = 1_600L
+        private const val X_RPC_WATCHDOG_MS = 22_000L
         private const val MAX_STATUS_CHARS = 16_384
         private const val MAX_RPC_CHARS = 256 * 1024
 
@@ -803,8 +878,49 @@ class WebMcpSheet(private val activity: Activity) {
                   s = String(s || '').trim();
                   return s.length > n ? s.slice(0, n) + '…' : s;
                 }
+                function extractRedditMedia(d) {
+                  var media = {};
+                  var src = d;
+                  if ((!src.media || !src.media.reddit_video) && (!src.secure_media || !src.secure_media.reddit_video) &&
+                      Array.isArray(d.crosspost_parent_list) && d.crosspost_parent_list[0]) {
+                    src = d.crosspost_parent_list[0];
+                  }
+                  var rv = (src.secure_media && src.secure_media.reddit_video) || (src.media && src.media.reddit_video);
+                  if (rv && (rv.fallback_url || rv.hls_url)) {
+                    media.video = {
+                      mp4_url: (rv.fallback_url || '').replace(/&amp;/g, '&'),
+                      hls_url: (rv.hls_url || '').replace(/&amp;/g, '&'),
+                      dash_url: (rv.dash_url || '').replace(/&amp;/g, '&'),
+                      duration_sec: rv.duration || 0,
+                      width: rv.width || 0,
+                      height: rv.height || 0,
+                      has_audio: rv.has_audio !== undefined ? !!rv.has_audio : !rv.is_gif
+                    };
+                  }
+                  var images = [];
+                  if (src.preview && Array.isArray(src.preview.images) && src.preview.images[0] &&
+                      src.preview.images[0].source && src.preview.images[0].source.url) {
+                    var poster = src.preview.images[0].source.url.replace(/&amp;/g, '&');
+                    if (media.video) media.video.poster_url = poster;
+                    else images.push(poster);
+                  }
+                  if (src.media_metadata && typeof src.media_metadata === 'object') {
+                    var mKeys = Object.keys(src.media_metadata);
+                    for (var k = 0; k < mKeys.length && images.length < 6; k++) {
+                      var item = src.media_metadata[mKeys[k]];
+                      var u = item && item.s && (item.s.u || item.s.gif || item.s.mp4);
+                      if (u) {
+                        u = u.replace(/&amp;/g, '&');
+                        if (images.indexOf(u) < 0) images.push(u);
+                      }
+                    }
+                  }
+                  if (images.length) media.images = images;
+                  return media;
+                }
                 function mapPost(d) {
-                  return {
+                  var out = {
+                    kind: 'post',
                     id: d.id || '',
                     subreddit: d.subreddit || '',
                     title: trim(d.title, 300),
@@ -817,6 +933,10 @@ class WebMcpSheet(private val activity: Activity) {
                     permalink: d.permalink ? 'https://www.reddit.com' + d.permalink : '',
                     selftext: trimMultiline(d.selftext, 1200)
                   };
+                  var media = extractRedditMedia(d);
+                  if (media.video) out.video = media.video;
+                  if (media.images) out.images = media.images;
+                  return out;
                 }
                 function walkComments(children, depth, out, cap) {
                   if (!Array.isArray(children) || out.length >= cap || depth > 4) return;
@@ -850,7 +970,8 @@ class WebMcpSheet(private val activity: Activity) {
                   var perm = el.getAttribute('permalink') || '';
                   var sub = (el.getAttribute('subreddit-prefixed-name') || el.getAttribute('subreddit-name') || '').replace(/^r\//i, '');
                   var bodyEl = el.querySelector('[slot="text-body"], [id$="-post-rtjson-content"], .md');
-                  return {
+                  var out = {
+                    kind: 'post',
                     id: rawId || extractPostId(perm),
                     subreddit: sub,
                     title: trim(el.getAttribute('post-title') || (el.querySelector('h1, [slot="title"]') || {}).textContent || '', 300),
@@ -862,6 +983,31 @@ class WebMcpSheet(private val activity: Activity) {
                     permalink: perm ? (perm.startsWith('http') ? perm : 'https://www.reddit.com' + perm) : '',
                     selftext: bodyEl ? trimMultiline(bodyEl.textContent, bodyCap || 1200) : ''
                   };
+                  var player = el.querySelector('shreddit-player, shreddit-player-2');
+                  if (player) {
+                    var src = player.getAttribute('src') || '';
+                    var poster = player.getAttribute('poster') || '';
+                    var mp4 = '';
+                    var pkgRaw = player.getAttribute('packaged-media-json') || '';
+                    if (pkgRaw) {
+                      try {
+                        var pkg = JSON.parse(pkgRaw);
+                        var mp4s = pkg && pkg.playbackMp4s && pkg.playbackMp4s.permutations;
+                        if (Array.isArray(mp4s) && mp4s.length) {
+                          var best = mp4s[mp4s.length - 1];
+                          mp4 = (best && best.source && best.source.url) || '';
+                        }
+                      } catch (_) {}
+                    }
+                    if (src || mp4) {
+                      out.video = {
+                        mp4_url: mp4 || (src.indexOf('.mp4') >= 0 ? src : ''),
+                        hls_url: src.indexOf('.m3u8') >= 0 ? src : '',
+                        poster_url: poster
+                      };
+                    }
+                  }
+                  return out;
                 }
                 function parseShredditComments(doc, cap) {
                   var els = doc.querySelectorAll('shreddit-comment');
@@ -880,6 +1026,17 @@ class WebMcpSheet(private val activity: Activity) {
                     });
                   }
                   return out;
+                }
+                function parseCompactNum(raw) {
+                  var s = String(raw || '').replace(/,/g, '').trim();
+                  var m = s.match(/^(-?\d+(?:\.\d+)?)\s*([kKmMbB])?/);
+                  if (!m) return 0;
+                  var n = parseFloat(m[1]);
+                  var suf = (m[2] || '').toLowerCase();
+                  if (suf === 'k') n *= 1000;
+                  else if (suf === 'm') n *= 1000000;
+                  else if (suf === 'b') n *= 1000000000;
+                  return Math.round(n);
                 }
                 function parseSearchCards(doc, limit) {
                   var items = [];
@@ -902,17 +1059,51 @@ class WebMcpSheet(private val activity: Activity) {
                     if (!pid || !title || title.length < 4 || seen[pid]) continue;
                     seen[pid] = true;
                     var subMatch = href.match(/\/r\/([^/]+)\//i);
-                    var card = a.closest('search-telemetry-tracker, article, [data-testid="search-post-unit"], div');
-                    var metaText = card ? trim(card.textContent, 400) : '';
+                    var card = a.closest('[data-testid="search-post-unit"], [data-testid="search-post-with-content-preview"], [data-testid="search-sdui-post"], article, faceplate-tracker[noun="post"]') ||
+                      (a.parentElement && a.parentElement.parentElement ? a.parentElement.parentElement.parentElement : a.parentElement);
+                    var author = '';
+                    var score = 0;
+                    var numComments = 0;
+                    var created = '';
+                    var snippet = '';
+                    if (card) {
+                      var authorEl = card.querySelector('a[href*="/user/"], a[href*="/u/"], [data-testid="author-name"]');
+                      if (authorEl) {
+                        var ah = authorEl.getAttribute('href') || '';
+                        var am = ah.match(/\/u(?:ser)?\/([^/?#]+)/i);
+                        author = am ? am[1] : trim(authorEl.textContent, 64).replace(/^u\//i, '');
+                      }
+                      var timeEl = card.querySelector('faceplate-timeago[ts], time[datetime]');
+                      if (timeEl) created = timeEl.getAttribute('ts') || timeEl.getAttribute('datetime') || '';
+                      var fpNums = card.querySelectorAll('faceplate-number');
+                      if (fpNums.length >= 1) score = parseCompactNum(fpNums[0].getAttribute('number') || fpNums[0].textContent);
+                      if (fpNums.length >= 2) numComments = parseCompactNum(fpNums[1].getAttribute('number') || fpNums[1].textContent);
+                      var cardText = trim(card.textContent, 800);
+                      if (!score) {
+                        var vm = cardText.match(/(-?\d[\d.,]*\s*[kKmM]?)\s*(?:votes?|upvotes?)/i);
+                        if (vm) score = parseCompactNum(vm[1]);
+                      }
+                      if (!numComments) {
+                        var cm = cardText.match(/(\d[\d.,]*\s*[kKmM]?)\s*comments?/i);
+                        if (cm) numComments = parseCompactNum(cm[1]);
+                      }
+                      var snipEl = card.querySelector('[data-testid="search-post-snippet"], [data-testid="post-snippet"], p');
+                      if (snipEl) {
+                        var st = trim(snipEl.textContent, 360);
+                        if (st && st !== title) snippet = st;
+                      }
+                    }
                     items.push({
+                      kind: 'post',
                       id: pid,
                       subreddit: subMatch ? subMatch[1] : '',
                       title: title,
-                      author: '',
-                      score: 0,
-                      num_comments: 0,
+                      author: author,
+                      score: score,
+                      num_comments: numComments,
+                      created_utc: created,
                       permalink: href.startsWith('http') ? href : 'https://www.reddit.com' + href,
-                      snippet: metaText !== title ? metaText : ''
+                      snippet: snippet
                     });
                   }
                   return items;
@@ -1123,17 +1314,21 @@ class WebMcpSheet(private val activity: Activity) {
                   }
                   return null;
                 }
-                function getInnertubeConfig() {
-                  var key = (window.ytcfg && window.ytcfg.get && window.ytcfg.get('INNERTUBE_API_KEY')) || '';
-                  var ctx = (window.ytcfg && window.ytcfg.get && window.ytcfg.get('INNERTUBE_CONTEXT')) || null;
-                  if (ctx && ctx.client) {
-                    ctx = JSON.parse(JSON.stringify(ctx));
-                    ctx.client.hl = 'en';
+                async function getInnertubeConfig() {
+                  for (var wait = 0; wait < 24; wait++) {
+                    var key = (window.ytcfg && window.ytcfg.get && window.ytcfg.get('INNERTUBE_API_KEY')) || '';
+                    var ctx = (window.ytcfg && window.ytcfg.get && window.ytcfg.get('INNERTUBE_CONTEXT')) || null;
+                    if (key && ctx && ctx.client) {
+                      ctx = JSON.parse(JSON.stringify(ctx));
+                      ctx.client.hl = 'en';
+                      return { key: key, context: ctx };
+                    }
+                    await new Promise(function(r) { setTimeout(r, 150); });
                   }
-                  return { key: key, context: ctx };
+                  return { key: '', context: null };
                 }
                 async function innertubePost(endpoint, payload) {
-                  var cfg = getInnertubeConfig();
+                  var cfg = await getInnertubeConfig();
                   if (!cfg.key || !cfg.context) return null;
                   var body = Object.assign({ context: cfg.context }, payload);
                   var res = await fetch('/youtubei/v1/' + endpoint + '?key=' + encodeURIComponent(cfg.key), {
@@ -1144,6 +1339,15 @@ class WebMcpSheet(private val activity: Activity) {
                   });
                   if (!res.ok) return null;
                   return await res.json();
+                }
+                function extractChapters(desc) {
+                  var lines = String(desc || '').split('\n');
+                  var chapters = [];
+                  for (var i = 0; i < lines.length && chapters.length < 40; i++) {
+                    var m = lines[i].trim().match(/^(\d{1,2}:\d{2}(?::\d{2})?)\s+[-–—:]?\s*(.+)$/);
+                    if (m) chapters.push({ time: m[1], title: m[2].trim().slice(0, 140) });
+                  }
+                  return chapters.length >= 2 ? chapters : [];
                 }
                 function readText(node) {
                   if (!node) return '';
@@ -1299,6 +1503,7 @@ class WebMcpSheet(private val activity: Activity) {
                   }
 
                   if (action === 'youtube_video') {
+                    var desc = String(vd.shortDescription || '').slice(0, 6000);
                     reply(true, {
                       video_id: vid,
                       url: 'https://www.youtube.com/watch?v=' + vid,
@@ -1309,7 +1514,8 @@ class WebMcpSheet(private val activity: Activity) {
                       views: vd.viewCount || '',
                       publish_date: micro.publishDate || '',
                       is_live: !!vd.isLiveContent,
-                      description: String(vd.shortDescription || '').slice(0, 6000),
+                      description: desc,
+                      chapters: extractChapters(desc),
                       caption_languages: tracks.map(function(t) {
                         return { code: t.languageCode || '', name: readText(t.name), auto: t.kind === 'asr' };
                       })
@@ -1368,7 +1574,14 @@ class WebMcpSheet(private val activity: Activity) {
                     var fullText = lines.join('\n');
                     var offset = Math.max(0, Number(args.offset_chars || 0));
                     var maxChars = Math.min(Math.max(Number(args.max_chars || 24000), 1000), 60000);
-                    var slice = fullText.slice(offset, offset + maxChars);
+                    var end = Math.min(fullText.length, offset + maxChars);
+                    if (end < fullText.length) {
+                      var nl = fullText.lastIndexOf('\n', end);
+                      if (nl > offset + 200) end = nl;
+                    }
+                    var slice = fullText.slice(offset, end);
+                    var hasMore = end < fullText.length;
+                    var nextOffset = hasMore ? (fullText[end] === '\n' ? end + 1 : end) : fullText.length;
                     reply(true, {
                       video_id: vid,
                       title: vd.title || '',
@@ -1379,7 +1592,8 @@ class WebMcpSheet(private val activity: Activity) {
                       total_chars: fullText.length,
                       offset_chars: offset,
                       returned_chars: slice.length,
-                      has_more: offset + slice.length < fullText.length,
+                      next_offset_chars: nextOffset,
+                      has_more: hasMore,
                       transcript: slice
                     });
                     return;
@@ -1477,10 +1691,21 @@ class WebMcpSheet(private val activity: Activity) {
                     }));
                     return;
                   }
-                  var profileLink = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]');
+                  var profileLink = document.querySelector('a[data-testid="AppTabBar_Profile_Link"], a[data-testid="DashButton_ProfileIcon_Link"]');
                   var href = profileLink ? (profileLink.getAttribute('href') || '') : '';
                   var handle = href && href.startsWith('/') ? '@' + href.slice(1).split('/')[0] : '';
-                  var hasComposer = !!document.querySelector('[data-testid="SideNav_NewTweet_Button"], [data-testid="AppTabBar_Home_Link"]');
+                  if (!handle) {
+                    var switcher = document.querySelector('[data-testid="SideNav_AccountSwitcher_Button"]');
+                    var swText = switcher ? (switcher.innerText || '') : '';
+                    var swMatch = swText.match(/@[A-Za-z0-9_]+/);
+                    if (swMatch) handle = swMatch[0];
+                  }
+                  if (!handle && window.__INITIAL_STATE__ && window.__INITIAL_STATE__.entities && window.__INITIAL_STATE__.entities.users) {
+                    var curId = window.__INITIAL_STATE__.session && window.__INITIAL_STATE__.session.user_id;
+                    var u = curId && window.__INITIAL_STATE__.entities.users.entities && window.__INITIAL_STATE__.entities.users.entities[curId];
+                    if (u && u.screen_name) handle = '@' + u.screen_name;
+                  }
+                  var hasComposer = !!document.querySelector('[data-testid="SideNav_NewTweet_Button"], [data-testid="AppTabBar_Home_Link"], [data-testid="DashButton_ProfileIcon_Link"]');
                   if (handle || hasComposer) {
                     window.MesaWebMcp.reportStatus(JSON.stringify({
                       signed_in: true,
@@ -1501,6 +1726,119 @@ class WebMcpSheet(private val activity: Activity) {
                   if (!window.MesaWebMcp) return;
                   window.MesaWebMcp.reportRpc(reqId, ok, typeof data === 'string' ? data : JSON.stringify(data, null, 2));
                 }
+                function cleanXText(raw) {
+                  return String(raw || '')
+                    .replace(/\r/g, '')
+                    .replace(/([ \t]*)\n+(https?:\/\/)\n+/gi, ' $2')
+                    .replace(/(https?:\/\/)\n+/gi, '$1')
+                    .replace(/([ \t]*)\n+(@[A-Za-z0-9_]+)\n+([,.;:!?])/g, ' $2$3')
+                    .replace(/([ \t]*)\n+(@[A-Za-z0-9_]+)\n+/g, ' $2 ')
+                    .replace(/[ \t]+\n/g, '\n')
+                    .replace(/\n{3,}/g, '\n\n')
+                    .trim();
+                }
+                function parseGqlMedia(legacy) {
+                  var entities = (legacy && legacy.extended_entities && legacy.extended_entities.media) ||
+                    (legacy && legacy.entities && legacy.entities.media) || [];
+                  var videos = [];
+                  var images = [];
+                  for (var i = 0; i < entities.length; i++) {
+                    var m = entities[i];
+                    if (!m) continue;
+                    if (m.type === 'video' || m.type === 'animated_gif') {
+                      var vi = m.video_info || {};
+                      var variants = Array.isArray(vi.variants) ? vi.variants : [];
+                      var bestMp4 = null;
+                      var hls = '';
+                      for (var v = 0; v < variants.length; v++) {
+                        var vr = variants[v];
+                        if (!vr || !vr.url) continue;
+                        if (vr.content_type === 'video/mp4') {
+                          if (!bestMp4 || (vr.bitrate || 0) > (bestMp4.bitrate || 0)) bestMp4 = vr;
+                        } else if (vr.content_type === 'application/x-mpegURL' && !hls) {
+                          hls = vr.url;
+                        }
+                      }
+                      videos.push({
+                        type: m.type,
+                        duration_sec: vi.duration_millis ? Math.round(vi.duration_millis / 1000) : 0,
+                        poster_url: m.media_url_https || '',
+                        mp4_url: bestMp4 ? bestMp4.url : '',
+                        hls_url: hls
+                      });
+                    } else if (m.media_url_https) {
+                      images.push(m.media_url_https);
+                    }
+                  }
+                  return { videos: videos, images: images };
+                }
+                function parseGqlLinks(res) {
+                  var links = [];
+                  var seen = {};
+                  var legacy = res.legacy || {};
+                  var urls = (legacy.entities && legacy.entities.urls) || [];
+                  for (var i = 0; i < urls.length; i++) {
+                    var u = urls[i];
+                    var exp = (u && (u.expanded_url || u.url)) || '';
+                    if (!exp || seen[exp]) continue;
+                    seen[exp] = true;
+                    links.push({ url: exp, text: (u.display_url || exp).slice(0, 200) });
+                  }
+                  var cardVals = res.card && res.card.legacy && res.card.legacy.binding_values;
+                  if (Array.isArray(cardVals)) {
+                    var cardUrl = '', cardTitle = '';
+                    for (var c = 0; c < cardVals.length; c++) {
+                      var bv = cardVals[c];
+                      var sv = bv && bv.value && bv.value.string_value;
+                      if (!sv) continue;
+                      if (bv.key === 'card_url' || bv.key === 'vanity_url') {
+                        if (sv.startsWith('http')) cardUrl = sv;
+                      } else if (bv.key === 'title') {
+                        cardTitle = sv;
+                      }
+                    }
+                    if (cardUrl && !seen[cardUrl]) {
+                      seen[cardUrl] = true;
+                      links.push({ url: cardUrl, text: (cardTitle || cardUrl).slice(0, 200) });
+                    }
+                  }
+                  return links;
+                }
+                function indexGraphqlTweets() {
+                  var map = {};
+                  var payloads = Array.isArray(window.__mesaXGraphql) ? window.__mesaXGraphql : [];
+                  function walk(node, depth) {
+                    if (!node || typeof node !== 'object' || depth > 18) return;
+                    if (Array.isArray(node)) {
+                      for (var i = 0; i < node.length; i++) walk(node[i], depth + 1);
+                      return;
+                    }
+                    var r = node.tweet_results && node.tweet_results.result ? node.tweet_results.result : node;
+                    if (r && r.tweet && r.tweet.rest_id) r = r.tweet;
+                    if (r && r.rest_id && r.legacy) {
+                      var id = String(r.rest_id);
+                      var noteText = r.note_tweet && r.note_tweet.note_tweet_results &&
+                        r.note_tweet.note_tweet_results.result && r.note_tweet.note_tweet_results.result.text;
+                      var fullText = noteText || r.legacy.full_text || '';
+                      var media = parseGqlMedia(r.legacy);
+                      var links = parseGqlLinks(r);
+                      var existing = map[id];
+                      if (!existing || fullText.length > (existing.full_text || '').length ||
+                          (media.videos.length && !(existing.videos && existing.videos.length))) {
+                        map[id] = {
+                          full_text: fullText,
+                          videos: media.videos,
+                          images: media.images,
+                          links: links
+                        };
+                      }
+                    }
+                    var keys = Object.keys(node);
+                    for (var k = 0; k < keys.length; k++) walk(node[keys[k]], depth + 1);
+                  }
+                  for (var p = 0; p < payloads.length; p++) walk(payloads[p].data, 0);
+                  return map;
+                }
                 function readCount(article, testId) {
                   var btn = article.querySelector('[data-testid="' + testId + '"]');
                   if (!btn) return '0';
@@ -1508,7 +1846,48 @@ class WebMcpSheet(private val activity: Activity) {
                   var m = raw.match(/^([\d.,]+[KMB]?)/i);
                   return m ? m[1] : (raw || '0');
                 }
+                function isPromotedTweet(article, hasTime, hasStatusId, isFocal) {
+                  if (!hasTime && !hasStatusId && !isFocal) return true;
+                  var spans = article.querySelectorAll('span');
+                  for (var s = 0; s < spans.length; s++) {
+                    var label = (spans[s].textContent || '').trim();
+                    if (label === 'Ad' || label === 'Promoted') return true;
+                  }
+                  return false;
+                }
+                function extractDomLinks(article) {
+                  var links = [];
+                  var seen = {};
+                  var anchors = article.querySelectorAll('[data-testid="tweetText"] a[href], [data-testid="card.wrapper"] a[href]');
+                  for (var i = 0; i < anchors.length && links.length < 8; i++) {
+                    var a = anchors[i];
+                    var href = a.getAttribute('href') || '';
+                    if (!href || href.startsWith('/hashtag/') || href.indexOf('/status/') >= 0) continue;
+                    if (href.startsWith('/') && !href.startsWith('//')) continue;
+                    var label = cleanXText(a.innerText || a.getAttribute('aria-label') || '');
+                    var key = href + '|' + label;
+                    if (seen[key]) continue;
+                    seen[key] = true;
+                    links.push({ url: href, text: label.slice(0, 200) });
+                  }
+                  return links;
+                }
+                function extractQuoteTweet(article) {
+                  var textNodes = article.querySelectorAll('[data-testid="tweetText"]');
+                  if (textNodes.length < 2) return null;
+                  var qTextEl = textNodes[1];
+                  var qCard = qTextEl.closest('div[role="link"], div[tabindex="0"]') || qTextEl.parentElement;
+                  var qUserEl = qCard ? qCard.querySelector('[data-testid="User-Name"]') : null;
+                  var qUserRaw = qUserEl ? (qUserEl.innerText || '') : '';
+                  var qHandle = qUserRaw.match(/@[A-Za-z0-9_]+/);
+                  return {
+                    author_name: (qUserRaw.split('\n')[0] || '').trim(),
+                    handle: qHandle ? qHandle[0] : '',
+                    text: cleanXText(qTextEl.innerText || '').slice(0, 800)
+                  };
+                }
                 function scrapeTweets(limit) {
+                  var gqlMap = indexGraphqlTweets();
                   var nodes = document.querySelectorAll('article[data-testid="tweet"]');
                   var out = [];
                   var seen = {};
@@ -1519,7 +1898,9 @@ class WebMcpSheet(private val activity: Activity) {
                     var linkEl = timeEl ? timeEl.closest('a') : art.querySelector('a[href*="/status/"]');
                     var href = linkEl ? (linkEl.getAttribute('href') || '') : '';
                     var idMatch = href.match(/\/status\/(\d+)/);
-                    var id = idMatch ? idMatch[1] : (i === 0 && pageIdMatch ? pageIdMatch[1] : ('dom_' + i));
+                    var isFocal = (i === 0 && !!pageIdMatch);
+                    if (isPromotedTweet(art, !!timeEl, !!idMatch, isFocal)) continue;
+                    var id = idMatch ? idMatch[1] : (isFocal ? pageIdMatch[1] : ('dom_' + i));
                     if (seen[id]) continue;
                     seen[id] = true;
                     var textEl = art.querySelector('[data-testid="tweetText"]');
@@ -1527,19 +1908,38 @@ class WebMcpSheet(private val activity: Activity) {
                     var userRaw = userEl ? (userEl.innerText || '') : '';
                     var handleMatch = userRaw.match(/@[A-Za-z0-9_]+/);
                     var authorName = userRaw.split('\n')[0] || '';
-                    var postUrl = href ? 'https://x.com' + href : (i === 0 && pageIdMatch ? location.href : '');
-                    out.push({
+                    var postUrl = href ? 'https://x.com' + href : (isFocal ? location.href : '');
+                    var gql = gqlMap[id] || null;
+                    var domText = textEl ? cleanXText(textEl.innerText || '') : '';
+                    var bestText = (gql && gql.full_text && gql.full_text.length > domText.length) ? gql.full_text : domText;
+                    var links = (gql && gql.links && gql.links.length) ? gql.links : extractDomLinks(art);
+                    var quote = extractQuoteTweet(art);
+                    var item = {
                       id: id,
                       url: postUrl,
                       author_name: authorName.trim(),
                       handle: handleMatch ? handleMatch[0] : '',
                       timestamp: timeEl ? (timeEl.getAttribute('datetime') || '') : '',
-                      text: textEl ? (textEl.innerText || '').trim().slice(0, 2000) : '',
+                      text: bestText.slice(0, 4000),
                       replies: readCount(art, 'reply'),
                       reposts: readCount(art, 'retweet'),
                       likes: readCount(art, 'like'),
-                      has_media: !!art.querySelector('[data-testid="tweetPhoto"], video')
-                    });
+                      has_media: !!art.querySelector('[data-testid="tweetPhoto"], video') || !!(gql && ((gql.videos && gql.videos.length) || (gql.images && gql.images.length)))
+                    };
+                    if (gql && gql.videos && gql.videos.length) item.videos = gql.videos;
+                    else {
+                      var vidEl = art.querySelector('video');
+                      if (vidEl) {
+                        var vSrc = vidEl.currentSrc || vidEl.getAttribute('src') || '';
+                        var vPoster = vidEl.getAttribute('poster') || '';
+                        if (vSrc || vPoster) item.videos = [{ type: 'video', mp4_url: vSrc.startsWith('http') ? vSrc : '', poster_url: vPoster }];
+                      }
+                    }
+                    if (gql && gql.images && gql.images.length) item.images = gql.images;
+                    if (links.length) item.links = links;
+                    if (quote) item.quote_tweet = quote;
+                    if (!gql && art.querySelector('[data-testid="tweet-text-show-more-link"]')) item.truncated = true;
+                    out.push(item);
                   }
                   return out;
                 }
@@ -1548,11 +1948,16 @@ class WebMcpSheet(private val activity: Activity) {
                   var bioEl = document.querySelector('[data-testid="UserDescription"]');
                   var raw = nameEl ? (nameEl.innerText || '') : '';
                   var hMatch = raw.match(/@[A-Za-z0-9_]+/);
-                  return {
+                  var followersEl = document.querySelector('a[href$="/verified_followers"], a[href$="/followers"]');
+                  var followingEl = document.querySelector('a[href$="/following"]');
+                  var profile = {
                     name: (raw.split('\n')[0] || '').trim(),
                     handle: hMatch ? hMatch[0] : '',
-                    bio: bioEl ? (bioEl.innerText || '').trim() : ''
+                    bio: bioEl ? cleanXText(bioEl.innerText || '') : ''
                   };
+                  if (followersEl) profile.followers = cleanXText(followersEl.innerText || '');
+                  if (followingEl) profile.following = cleanXText(followingEl.innerText || '');
+                  return profile;
                 }
                 var limit = Math.min(Math.max(Number(args.limit || 15), 1), 40);
                 var attempts = 0;

@@ -608,7 +608,11 @@ fn walk_account_json(val: &Value, depth: usize, info: &mut ParsedAccountInfo) {
                 if info.credits_remaining.is_none()
                     && matches!(
                         low.as_str(),
-                        "total"
+                        "availableremaincredits"
+                            | "available_remain_credits"
+                            | "remaincredits"
+                            | "remain_credits"
+                            | "total"
                             | "totalcredits"
                             | "total_credits"
                             | "availablecredits"
@@ -628,7 +632,14 @@ fn walk_account_json(val: &Value, depth: usize, info: &mut ParsedAccountInfo) {
                         }
                     }
                 }
-                if info.plan.is_empty()
+                if matches!(
+                    low.as_str(),
+                    "membershiptypedescription" | "membership_type_description"
+                ) {
+                    if let Some(s) = value.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        info.plan = s.chars().take(48).collect();
+                    }
+                } else if info.plan.is_empty()
                     && matches!(
                         low.as_str(),
                         "plan"
@@ -762,11 +773,12 @@ mod tests {
         );
 
         let acc = parse_account_info(
-            r#"{"membershipType":"Pro","availableCredits":2040}"#,
+            r#"{"userId":506646260,"membershipType":"VIP","membershipTypeDescription":"Standard","availableRemainCredits":391.0}"#,
             Some(r#"{"userName":"thamir"}"#),
         );
-        assert_eq!(acc.plan, "Pro");
-        assert_eq!(acc.credits_remaining, Some(2040));
+        assert_eq!(acc.plan, "Standard");
+        assert_eq!(acc.credits_remaining, Some(391));
+        assert_eq!(acc.quota_summary, "Standard · 391 credits available");
         assert_eq!(acc.account_label, "thamir");
 
         let body = build_multipart("B1", "tkt", "a.png", "image/png", b"PNG");

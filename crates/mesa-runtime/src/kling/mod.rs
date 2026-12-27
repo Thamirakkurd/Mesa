@@ -285,16 +285,11 @@ impl KlingService {
         }
         let query = "query_membership_and_credits";
         let credits_res = call_tool(&client, &token, query, json!({})).await;
-        let who_res = call_tool(&client, &token, "who_am_i", json!({})).await;
         let credits_text = match &credits_res {
             Ok(res) if !res.is_error => res.text.as_str(),
             _ => "",
         };
-        let who_text = match &who_res {
-            Ok(res) if !res.is_error => Some(res.text.as_str()),
-            _ => None,
-        };
-        let parsed = parse_account_info(credits_text, who_text);
+        let parsed = parse_account_info(credits_text, None);
         let status = {
             let mut st = self.status.lock().unwrap_or_else(PoisonError::into_inner);
             st.signed_in = true;
@@ -830,20 +825,48 @@ impl KlingService {
 
 fn format_approval_target(tool_name: &str, args: &Value) -> String {
     let mut parts = vec![tool_name.to_owned()];
-    for key in ["model", "duration", "resolution", "aspectRatio", "mode"] {
-        if let Some(val) = args.get(key) {
-            let piece = match val {
-                Value::String(s) if !s.trim().is_empty() => s.trim().to_owned(),
-                Value::Number(n) => {
-                    if key == "duration" {
-                        format!("{n}s")
-                    } else {
-                        n.to_string()
-                    }
-                }
-                _ => continue,
-            };
-            parts.push(piece);
+    let nested = args.get("arguments");
+    let lookup = |keys: &[&str]| -> Option<&Value> {
+        for key in keys {
+            if let Some(val) = args.get(*key) {
+                return Some(val);
+            }
+            if let Some(val) = nested.and_then(|obj| obj.get(*key)) {
+                return Some(val);
+            }
+        }
+        None
+    };
+    let as_text = |val: &Value| -> Option<String> {
+        match val {
+            Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        }
+    };
+    if let Some(model) = lookup(&["model"]).and_then(as_text) {
+        parts.push(model);
+    }
+    if let Some(dur) = lookup(&["duration"]).and_then(as_text) {
+        let label = if dur.ends_with('s') {
+            dur
+        } else {
+            format!("{dur}s")
+        };
+        parts.push(label);
+    }
+    if let Some(res) = lookup(&["resolution", "img_resolution"]).and_then(as_text) {
+        parts.push(res);
+    }
+    if let Some(ratio) = lookup(&["aspect_ratio", "aspectRatio"]).and_then(as_text) {
+        parts.push(ratio);
+    }
+    if let Some(qual) = lookup(&["quality", "mode"]).and_then(as_text) {
+        parts.push(qual);
+    }
+    if let Some(cnt) = lookup(&["imageCount", "image_count"]).and_then(as_text) {
+        if cnt != "1" {
+            parts.push(format!("x{cnt}"));
         }
     }
     parts.join(" · ")
@@ -951,7 +974,15 @@ mod tests {
         let mut asks = svc.take_asks().expect("asks");
         let svc_call = Arc::clone(&svc);
         let call = tokio::spawn(async move {
-            let args = json!({"model": "kling-video-v4_5_preview", "prompt": "ocean waves"});
+            let args = json!({
+                "model": "kling-video-v4_5_preview",
+                "arguments": {
+                    "prompt": "ocean waves",
+                    "duration": "10",
+                    "resolution": "1080p",
+                    "aspect_ratio": "16:9",
+                },
+            });
             svc_call.call_upstream("ses_1", "text_to_video", args).await
         });
         let ask = asks.recv().await.expect("approval request");
@@ -966,6 +997,9 @@ mod tests {
                 assert_eq!(chat_session_id, "ses_1");
                 assert_eq!(tool_name, "text_to_video");
                 assert!(target.contains("kling-video-v4_5_preview"));
+                assert!(target.contains("10s"));
+                assert!(target.contains("1080p"));
+                assert!(target.contains("16:9"));
                 let _ = reply.send((false, Some("use 5s".to_owned())));
             }
             _ => panic!("expected KlingAsk::Approve"),

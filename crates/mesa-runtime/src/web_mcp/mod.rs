@@ -10,7 +10,7 @@ pub mod mcp;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mesa_core::now_ms;
 use mesa_proto::{
@@ -19,12 +19,15 @@ use mesa_proto::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Mutex as AsyncMutex};
 
 use crate::transport::Transport;
 
 /// Timeout for one WebView RPC round-trip (page load + same-origin fetch).
 const RPC_TIMEOUT: Duration = Duration::from_secs(35);
+
+/// Automatic safety cooldown after a rate-limit or verification signal so models never hammer an account.
+const RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(60);
 
 /// Supported built-in research WebView sites.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -112,11 +115,18 @@ struct StatusUpdate {
     detail: Option<String>,
 }
 
+#[derive(Debug, Default)]
+struct SiteGate {
+    last_call: Option<Instant>,
+    cooldown_until: Option<Instant>,
+}
+
 /// Shared non-secret state and async RPC router for Reddit, X and YouTube WebViews.
 pub struct WebMcpService {
     transport: Arc<dyn Transport>,
     statuses: Mutex<HashMap<String, WebAccountStatus>>,
     pending: Mutex<HashMap<String, oneshot::Sender<Result<String, String>>>>,
+    gates: HashMap<WebMcpSite, Arc<AsyncMutex<SiteGate>>>,
     next_req: AtomicU64,
 }
 
@@ -124,13 +134,16 @@ impl WebMcpService {
     /// Create a fresh service seeded with default non-secret statuses for all 3 sites.
     pub fn new(transport: Arc<dyn Transport>) -> Self {
         let mut statuses = HashMap::new();
+        let mut gates = HashMap::new();
         for site in WebMcpSite::ALL {
             statuses.insert(site.key().to_owned(), default_status(site));
+            gates.insert(site, Arc::new(AsyncMutex::new(SiteGate::default())));
         }
         Self {
             transport,
             statuses: Mutex::new(statuses),
             pending: Mutex::new(HashMap::new()),
+            gates,
             next_req: AtomicU64::new(1),
         }
     }
@@ -186,6 +199,13 @@ impl WebMcpService {
             entry.detail = clamp_text(&detail, 200);
         }
         entry.updated_at_ms = now_ms();
+        if entry.signed_in && !entry.needs_attention {
+            if let Some(gate) = self.gates.get(&site) {
+                if let Ok(mut g) = gate.try_lock() {
+                    g.cooldown_until = None;
+                }
+            }
+        }
         Some(entry.clone())
     }
 
@@ -204,12 +224,41 @@ impl WebMcpService {
     }
 
     /// Dispatch one async RPC into the site's isolated Android WebView and await its reply.
+    ///
+    /// Serializes requests per site with human-like pacing and pauses automatically on
+    /// rate-limit or verification signals to protect the user's accounts from burst flags.
     pub async fn call_rpc(
         &self,
         site: WebMcpSite,
         action: &str,
         args: Value,
     ) -> Result<String, String> {
+        let gate_arc = self.gates.get(&site).map(Arc::clone);
+        let mut gate_guard = match gate_arc.as_ref() {
+            Some(gate) => Some(gate.lock().await),
+            None => None,
+        };
+        if let Some(gate) = gate_guard.as_mut() {
+            let now = Instant::now();
+            if let Some(until) = gate.cooldown_until {
+                if now < until {
+                    let secs = until.duration_since(now).as_secs().max(1);
+                    let label = site.label();
+                    return Err(format!(
+                        "{label} is paused for {secs}s (account safety cooldown); wait or check {label} in Mesa's MCP menu"
+                    ));
+                }
+                gate.cooldown_until = None;
+            }
+            if let Some(last) = gate.last_call {
+                let min_gap = min_spacing(site);
+                let elapsed = now.saturating_duration_since(last);
+                if elapsed < min_gap {
+                    tokio::time::sleep(min_gap - elapsed).await;
+                }
+            }
+            gate.last_call = Some(Instant::now());
+        }
         let seq = self.next_req.fetch_add(1, Ordering::SeqCst);
         let req_id = format!("wmcp_{seq}");
         let (tx, rx) = oneshot::channel();
@@ -228,7 +277,7 @@ impl WebMcpService {
             self.remove_pending(&req_id);
             return Err(format!("could not reach {} WebView: {err}", site.label()));
         }
-        match tokio::time::timeout(RPC_TIMEOUT, rx).await {
+        let outcome = match tokio::time::timeout(RPC_TIMEOUT, rx).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(format!("{} WebView closed before answering", site.label())),
             Err(_) => {
@@ -239,7 +288,13 @@ impl WebMcpService {
                     site.label()
                 ))
             }
+        };
+        if let (Err(err), Some(gate)) = (&outcome, gate_guard.as_mut()) {
+            if is_account_safety_error(err) {
+                gate.cooldown_until = Some(Instant::now() + RATE_LIMIT_COOLDOWN);
+            }
         }
+        outcome
     }
 
     /// Resolve one pending WebView RPC directly from JNI without blocking the actor.
@@ -298,6 +353,25 @@ impl WebMcpService {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(req_id);
     }
+}
+
+fn min_spacing(site: WebMcpSite) -> Duration {
+    match site {
+        WebMcpSite::X => Duration::from_millis(2_500),
+        WebMcpSite::Reddit => Duration::from_millis(1_200),
+        WebMcpSite::Youtube => Duration::from_millis(600),
+    }
+}
+
+fn is_account_safety_error(err: &str) -> bool {
+    let low = err.to_ascii_lowercase();
+    low.contains("429")
+        || low.contains("rate limit")
+        || low.contains("too many")
+        || low.contains("captcha")
+        || low.contains("verification")
+        || low.contains("requires sign-in")
+        || low.contains("blocked request")
 }
 
 fn default_status(site: WebMcpSite) -> WebAccountStatus {
