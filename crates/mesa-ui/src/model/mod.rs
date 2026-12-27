@@ -248,6 +248,7 @@ pub enum ComposerMode {
     #[default]
     Single,
     Orchestrator,
+    #[allow(dead_code)]
     Table,
 }
 

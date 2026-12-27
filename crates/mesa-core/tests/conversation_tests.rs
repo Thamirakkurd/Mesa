@@ -622,7 +622,7 @@ fn mcp_server(id: &str, name: &str) -> McpServerConfig {
 fn builtin_mesa_pilot_is_seeded_and_cannot_be_deleted() {
     let mut store = SqliteStore::open_in_memory().unwrap();
     let servers = store.list_mcp_servers().unwrap();
-    assert_eq!(servers.len(), 5);
+    assert_eq!(servers.len(), 6);
     let pilot = servers
         .iter()
         .find(|row| row.id == "builtin-mesa-pilot")

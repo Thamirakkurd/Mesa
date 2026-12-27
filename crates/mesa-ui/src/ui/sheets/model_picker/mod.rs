@@ -48,7 +48,9 @@ pub enum Page {
     Root,
     Provider { provider_id: String, title: String },
     Effort,
+    #[allow(dead_code)]
     Pipeline,
+    #[allow(dead_code)]
     Role(Role),
     Seats,
     Chair,
