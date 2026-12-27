@@ -13,7 +13,7 @@ use mesa_proto::{
 
 use crate::bridge;
 use crate::model::{ActiveStreamState, AppModel};
-use crate::ui::chat::copy::{CopyButton, CopySource, SelectTextButton};
+use crate::ui::chat::copy::{CopyButton, CopySource};
 use crate::ui::chat::orchestrator_run::{MarkdownText, PromptCopy};
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::pattern::Pattern;
@@ -153,16 +153,10 @@ fn SeatCard(
                     CopyButton {
                         app,
                         stream,
-                        source: CopySource::Text(answer.clone()),
+                        source: CopySource::Text(answer),
                         label: "Copy answer".to_owned(),
                         what: "answer".to_owned(),
                         pill: true,
-                    }
-                    SelectTextButton {
-                        app,
-                        stream,
-                        source: CopySource::Text(answer),
-                        what: "answer".to_owned(),
                     }
                 }
             }
@@ -208,16 +202,10 @@ fn SynthesisCard(
                     CopyButton {
                         app,
                         stream,
-                        source: CopySource::Text(copy_text.clone()),
+                        source: CopySource::Text(copy_text),
                         label: "Copy synthesis".to_owned(),
                         what: "synthesis".to_owned(),
                         pill: true,
-                    }
-                    SelectTextButton {
-                        app,
-                        stream,
-                        source: CopySource::Text(copy_text),
-                        what: "synthesis".to_owned(),
                     }
                 }
             }

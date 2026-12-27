@@ -1,7 +1,5 @@
-//! The isolated Select text sheet: one item's text in a read-only field the
-//! user can select and copy by hand. It is the fallback when the clipboard
-//! bridge fails, and the only place free selection happens: the chat itself
-//! never selects, so a selection can never span or reveal the conversation.
+//! Fallback Select text sheet: shown only when the clipboard bridge fails to
+//! write on a Copy tap. Normal selection happens directly inline on chat text.
 
 use dioxus::prelude::*;
 

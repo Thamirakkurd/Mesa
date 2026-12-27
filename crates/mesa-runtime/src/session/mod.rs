@@ -653,11 +653,13 @@ pub(crate) enum AuxEvent {
         id: String,
         ok: bool,
     },
-    /// Detached video preparation finished: renamed chip plus staged frames,
-    /// inserted directly after the video chip so order stays stable.
+    /// Detached video preparation finished: poster thumbnail, duration badge
+    /// and internal keyframes attached to the parent video (never shown as
+    /// separate chips).
     VideoPrepared {
         id: String,
-        name: String,
+        thumbnail: String,
+        detail: String,
         frames: Vec<StagedAttachment>,
     },
     /// GitHub device-flow prompt to present in the connect modal.

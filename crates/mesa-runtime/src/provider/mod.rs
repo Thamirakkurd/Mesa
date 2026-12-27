@@ -202,39 +202,73 @@ pub(crate) fn multimodal_parts(
         images: Vec::new(),
         videos: Vec::new(),
     };
-    for attachment in attachments.iter().take(MAX_BINARY_INPUTS) {
+    let mut omitted = 0usize;
+    for attachment in attachments {
         let mime = if attachment.mime.is_empty() {
             "application/octet-stream".to_owned()
         } else {
             attachment.mime.clone()
         };
         if mime.starts_with("image/") {
-            let small = std::fs::read(crate::attachments::sent_copy(&attachment.local_path)).ok();
-            if let Some(bytes) = small {
-                let jpeg = "image/jpeg".to_owned();
-                parts.images.push((jpeg, STANDARD.encode(bytes)));
-            } else if let Some(bytes) = read_bounded(attachment) {
-                parts.images.push((mime, STANDARD.encode(bytes)));
-            } else {
-                push_note(&mut parts, attachment, "could not be read");
+            if parts.images.len() + parts.videos.len() >= MAX_BINARY_INPUTS {
+                omitted += 1;
+                continue;
             }
+            push_image(&mut parts, attachment, &mime);
         } else if mime.starts_with("video/") {
-            collect_video(&mut parts, provider_id, model_id, attachment, &mime);
+            collect_video(
+                &mut parts,
+                provider_id,
+                model_id,
+                attachment,
+                &mime,
+                &mut omitted,
+            );
         } else if crate::attachments::text::words_of(attachment).is_none() {
             // The words of a text file are in the message already.
             push_note(&mut parts, attachment, "unsupported type");
         }
     }
-    if attachments.len() > MAX_BINARY_INPUTS {
+    if omitted > 0 {
         if !parts.note.is_empty() {
             parts.note.push('\n');
         }
-        let omitted = attachments.len() - MAX_BINARY_INPUTS;
         parts
             .note
             .push_str(&format!("[{omitted} more attachment(s) omitted]"));
     }
     parts
+}
+
+fn push_image(parts: &mut MultimodalParts, attachment: &StagedAttachment, mime: &str) {
+    let small = std::fs::read(crate::attachments::sent_copy(&attachment.local_path)).ok();
+    if let Some(bytes) = small {
+        let jpeg = "image/jpeg".to_owned();
+        parts.images.push((jpeg, STANDARD.encode(bytes)));
+    } else if let Some(bytes) = read_bounded(attachment) {
+        parts.images.push((mime.to_owned(), STANDARD.encode(bytes)));
+    } else {
+        push_note(parts, attachment, "could not be read");
+    }
+}
+
+fn push_video_frames(
+    parts: &mut MultimodalParts,
+    frames: &[StagedAttachment],
+    omitted: &mut usize,
+) {
+    for frame in frames {
+        if parts.images.len() + parts.videos.len() >= MAX_BINARY_INPUTS {
+            *omitted += 1;
+            continue;
+        }
+        let frame_mime = if frame.mime.is_empty() {
+            "image/jpeg"
+        } else {
+            frame.mime.as_str()
+        };
+        push_image(parts, frame, frame_mime);
+    }
 }
 
 fn read_bounded(attachment: &StagedAttachment) -> Option<Vec<u8>> {
@@ -263,12 +297,14 @@ fn collect_video(
     model_id: &str,
     attachment: &StagedAttachment,
     mime: &str,
+    omitted: &mut usize,
 ) {
     // Request building is pure: no duration probe here. A zero duration selects
     // the smallest keyframe set for providers without native video support.
     let strategy = choose_video_strategy(provider_id, model_id, attachment.size_bytes, 0.0);
     if !matches!(strategy, VideoStrategy::NativeVideo) || provider_id != "gemini" {
         push_strategy_note(parts, attachment, &strategy);
+        push_video_frames(parts, &attachment.video_frames, omitted);
         return;
     }
     let Some(bytes) = read_bounded(attachment) else {
@@ -278,6 +314,11 @@ fn collect_video(
     let encoded = STANDARD.encode(bytes);
     if !inline_payload_fits(encoded.len()) {
         push_note(parts, attachment, "too large to inline");
+        push_video_frames(parts, &attachment.video_frames, omitted);
+        return;
+    }
+    if parts.images.len() + parts.videos.len() >= MAX_BINARY_INPUTS {
+        *omitted += 1;
         return;
     }
     parts.videos.push((mime.to_owned(), encoded));
@@ -600,6 +641,7 @@ mod tests {
             thumbnail: String::new(),
             kind: AttachmentKind::Video,
             detail: String::new(),
+            video_frames: Vec::new(),
         }
     }
 
@@ -647,10 +689,33 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("clip.mp4");
         std::fs::write(&path, b"12345678").expect("video bytes");
-        let path = path.to_string_lossy().into_owned();
-        let parts = multimodal_parts("gemini", "gemini-test", &[video_attachment(&path)]);
-        assert_eq!(parts.videos.len(), 1);
-        assert!(parts.note.is_empty());
+        let frame_path = dir.path().join("clip-frame-01.jpg");
+        std::fs::write(&frame_path, b"JPEGDATA").expect("frame bytes");
+        let mut video = video_attachment(&path.to_string_lossy());
+        video.video_frames.push(StagedAttachment {
+            id: "f1".to_owned(),
+            name: "clip-frame-01.jpg".to_owned(),
+            mime: "image/jpeg".to_owned(),
+            size_bytes: 8,
+            guest_path: String::new(),
+            local_path: frame_path.to_string_lossy().into_owned(),
+            thumbnail: String::new(),
+            kind: AttachmentKind::Image,
+            detail: String::new(),
+            video_frames: Vec::new(),
+        });
+
+        // Native-video Gemini sends the video directly and skips internal frames.
+        let gemini = multimodal_parts("gemini", "gemini-test", &[video.clone()]);
+        assert_eq!(gemini.videos.len(), 1);
+        assert!(gemini.images.is_empty());
+        assert!(gemini.note.is_empty());
+
+        // Image-only providers silently expand the video's internal keyframes.
+        let openai = multimodal_parts("openai", "gpt-4o", &[video]);
+        assert!(openai.videos.is_empty());
+        assert_eq!(openai.images.len(), 1);
+        assert_eq!(openai.images[0].0, "image/jpeg");
     }
 
     #[test]

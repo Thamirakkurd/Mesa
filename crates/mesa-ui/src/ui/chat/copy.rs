@@ -47,7 +47,7 @@ pub fn resolve_copy(
     }
 }
 
-/// Open the isolated Select text sheet for one item.
+/// Open the fallback Select text sheet when the clipboard bridge fails.
 pub fn open_select_text(
     mut app: Signal<AppModel>,
     label: &str,
@@ -59,20 +59,6 @@ pub fn open_select_text(
         text,
         note,
     });
-}
-
-/// Open the Select text sheet for one item, resolved like a copy.
-pub fn open_source_select(
-    app: Signal<AppModel>,
-    stream: Signal<ActiveStreamState>,
-    source: &CopySource,
-    what: &str,
-) {
-    let live = stream.peek();
-    let text = resolve_copy(&app.read(), Some(&*live), source);
-    if let Some(text) = text {
-        open_select_text(app, what, text, None);
-    }
 }
 
 /// A single-item copy button. `label` is the accessible name (and the
@@ -155,29 +141,6 @@ pub fn CopyButton(
             } else {
                 Icon { name: icon, size: 20 }
             }
-        }
-    }
-}
-
-/// A button that opens the isolated Select text sheet for one item.
-#[component]
-pub fn SelectTextButton(
-    app: Signal<AppModel>,
-    source: CopySource,
-    what: String,
-    stream: Signal<ActiveStreamState>,
-) -> Element {
-    rsx! {
-        button {
-            class: "icon-btn small copy-btn no-blur",
-            r#type: "button",
-            title: "Select text",
-            "aria-label": "Select text",
-            onclick: move |event| {
-                event.stop_propagation();
-                open_source_select(app, stream, &source, &what);
-            },
-            Icon { name: IconName::SelectText, size: 20 }
         }
     }
 }

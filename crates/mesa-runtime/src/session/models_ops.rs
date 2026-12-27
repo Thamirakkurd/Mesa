@@ -204,25 +204,21 @@ impl Session {
             AuxEvent::DevToolInstalled { id, ok } => {
                 self.on_devtool_installed(&id, ok).await;
             }
-            AuxEvent::VideoPrepared { id, name, frames } => {
-                let index = self.attachments.iter().position(|row| row.id == id);
-                if let Some(index) = index {
-                    let no_frames = frames.is_empty();
-                    self.attachments[index].name = name;
-                    for (offset, frame) in frames.into_iter().enumerate() {
-                        self.attachments.insert(index + 1 + offset, frame);
+            AuxEvent::VideoPrepared {
+                id,
+                thumbnail,
+                detail,
+                frames,
+            } => {
+                if let Some(video) = self.attachments.iter_mut().find(|row| row.id == id) {
+                    if !thumbnail.is_empty() {
+                        video.thumbnail = thumbnail;
                     }
+                    if !detail.is_empty() {
+                        video.detail = detail;
+                    }
+                    video.video_frames = frames;
                     self.emit_attachments().await;
-                    if no_frames {
-                        // Never fail silently: without frames, models other
-                        // than native-video Gemini see only a path.
-                        self.emit_notice(
-                            "files",
-                            false,
-                            "No video frames extracted — only Gemini can see this video",
-                        )
-                        .await;
-                    }
                 }
             }
             AuxEvent::CiFetched {

@@ -201,7 +201,9 @@ impl Session {
         let say = match harness {
             Some(_) => Steer::Say {
                 id,
-                text: self.harness_prompt(&turn.text, &turn.attachments).await,
+                text: self
+                    .harness_prompt(&turn.provider_id, &model, &turn.text, &turn.attachments)
+                    .await,
                 files: Vec::new(),
             },
             None => Steer::Say {

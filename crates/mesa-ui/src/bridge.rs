@@ -83,6 +83,8 @@ extern "C" {
     fn js_focus_selectable(id: &str) -> bool;
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = selectAllIn)]
     fn js_select_all_in(id: &str) -> bool;
+    #[wasm_bindgen(js_namespace = mesaBridge, js_name = hasTextSelection)]
+    fn js_has_text_selection() -> bool;
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = haptic)]
     fn js_haptic(kind: &str);
     #[wasm_bindgen(js_namespace = mesaBridge, js_name = chatAfterRender)]
@@ -273,6 +275,11 @@ pub fn focus_selectable(id: &str) -> bool {
 /// Select all text inside one read-only control, and nowhere else.
 pub fn select_all_in(id: &str) -> bool {
     js_select_all_in(id)
+}
+
+/// True when the user currently has a non-collapsed inline text selection.
+pub fn has_text_selection() -> bool {
+    js_has_text_selection()
 }
 
 /// Install/refresh the chat scroller listener and pin it when appropriate.

@@ -52,9 +52,15 @@ pub struct StagedAttachment {
     /// Base64 JPEG (at most 320px wide); empty when no thumbnail was possible.
     pub thumbnail: String,
     pub kind: AttachmentKind,
-    /// What else the user should see of it, such as the site of a page.
+    /// What else the user should see of it, such as the site of a page or a video's duration.
     #[serde(default)]
     pub detail: String,
+    /// Keyframe image copies extracted under the hood for image-only models.
+    /// Never exposed as separate composer chips or sent-bubble pictures;
+    /// removed with the parent video and expanded only for providers/CLIs that
+    /// cannot read video natively.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub video_frames: Vec<StagedAttachment>,
 }
 
 /// Coarse media class used to choose a preview and a provider payload shape.
@@ -324,6 +330,7 @@ fn store_attachment(
         thumbnail,
         kind,
         detail: String::new(),
+        video_frames: Vec::new(),
     })
 }
 

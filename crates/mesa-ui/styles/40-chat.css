@@ -149,6 +149,49 @@
   transform-origin: 100% 100%;
 }
 
+/* Native inline selection on message text; chrome around it stays unselected
+   when the user drags handles across bubbles. */
+.msg-user-text,
+.said,
+.md,
+.orch-merged,
+.orch-step-body,
+.table-content,
+.error-text,
+.reply-problem {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.topbar,
+.dock,
+.scroll-pill,
+.msg-actions,
+.msg-usage,
+.msg-meta,
+.msg-attachments,
+.step-line,
+.checkpoint-pill,
+.code-head,
+.live-card,
+.orch-v3-head,
+.orch-step > summary,
+.seat-card > summary,
+.run-head-card,
+.waiting-note,
+.load-more {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.chat-scroller ::selection {
+  background: color-mix(in oklch, var(--p) 32%, transparent);
+}
+
+.msg-user-bubble ::selection {
+  background: color-mix(in oklch, var(--on-p) 28%, transparent);
+}
+
 .msg-user-text.folded {
   max-height: 10lh;
   overflow: hidden;
@@ -245,6 +288,17 @@
   max-height: 240px;
   border-radius: 24px;
   object-fit: cover;
+}
+
+.sent-video {
+  position: relative;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: 24px;
+}
+
+.sent-video .sent-img {
+  display: block;
 }
 
 .sent-file {

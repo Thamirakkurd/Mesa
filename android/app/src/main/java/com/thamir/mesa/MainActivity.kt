@@ -33,6 +33,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -55,7 +56,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var portBridge: PortBridge
     private lateinit var insets: InsetsBridge
     private lateinit var pickBackup: ActivityResultLauncher<Array<String>>
-    private lateinit var pickMedia: ActivityResultLauncher<Array<String>>
+    private lateinit var pickMedia: ActivityResultLauncher<PickVisualMediaRequest>
     private lateinit var pickFile: ActivityResultLauncher<Array<String>>
     private lateinit var saveBackup: ActivityResultLauncher<String>
     private lateinit var saveMarkdown: ActivityResultLauncher<String>
@@ -102,7 +103,9 @@ class MainActivity : ComponentActivity() {
         // (manifest also locks both activities): Pilot app-switches can
         // never rotate Mesa itself.
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        pickMedia = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        pickMedia = registerForActivityResult(
+            ActivityResultContracts.PickMultipleVisualMedia(MAX_PICKS)
+        ) { uris ->
             stagePickedAll(uris)
         }
         pickFile = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -210,14 +213,20 @@ class MainActivity : ComponentActivity() {
                     pendingExportPath = null
                     pickBackup.launch(arrayOf("application/gzip", "*/*"))
                 }
-                "pick_media", "pick_file" -> runOnUiThread {
+                "pick_media" -> runOnUiThread {
                     pendingPickId = payload.ifEmpty { "media" }
-                    val types = if (kind == "pick_media") {
-                        arrayOf("image/*", "video/*")
-                    } else {
-                        arrayOf("*/*")
+                    val request = PickVisualMediaRequest.Builder()
+                        .setMediaType(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                        .build()
+                    try {
+                        pickMedia.launch(request)
+                    } catch (_: ActivityNotFoundException) {
+                        pickFile.launch(arrayOf("image/*", "video/*"))
                     }
-                    if (kind == "pick_media") pickMedia.launch(types) else pickFile.launch(types)
+                }
+                "pick_file" -> runOnUiThread {
+                    pendingPickId = payload.ifEmpty { "file" }
+                    pickFile.launch(arrayOf("*/*"))
                 }
                 "export_file" -> runOnUiThread { requestBackupCopy(payload) }
                 "save_file" -> runOnUiThread { requestBackupCopy(payload, fromProject = true) }

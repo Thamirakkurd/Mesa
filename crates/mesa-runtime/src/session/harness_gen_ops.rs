@@ -8,7 +8,9 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::handoff::{format_chat_handoff, format_unseen_runs};
 use super::{CliSetup, Session};
-use crate::attachments::{guest_path_for, AttachmentKind, StagedAttachment};
+use crate::attachments::{
+    choose_video_strategy, guest_path_for, AttachmentKind, StagedAttachment, VideoStrategy,
+};
 use crate::conv_writer::ConvCmd;
 use crate::harness::{self, HarnessRun, NextTurn, Steer};
 
@@ -83,9 +85,13 @@ impl Session {
         let Some(harness) = HarnessId::parse(provider_id) else {
             return;
         };
+        let resolved_model =
+            selected_harness_model(model_id, &self.harness_prefs.get(harness).model_override);
         // Chips claimed for this turn must not leak into the next one.
         let attachments = std::mem::take(&mut self.pending_turn_attachments);
-        let mut prompt = self.harness_prompt(text, &attachments).await;
+        let mut prompt = self
+            .harness_prompt(provider_id, &resolved_model, text, &attachments)
+            .await;
         if let Some(note) = self.draft_note(session_id).await {
             prompt = format!("{prompt}\n\n{note}");
         }
@@ -268,6 +274,8 @@ impl Session {
     /// guest-absolute (`/workspace/…`), as the footer lists.
     pub(super) async fn harness_prompt(
         &self,
+        provider_id: &str,
+        model_id: &str,
         text: &str,
         attachments: &[StagedAttachment],
     ) -> String {
@@ -275,7 +283,9 @@ impl Session {
             return text.to_owned();
         }
         let project = self.active_project_dir().await.unwrap_or_default();
-        let mentions: Vec<String> = attachments
+        let (expanded, needs_video_hint) =
+            expand_harness_attachments(provider_id, model_id, attachments);
+        let mentions: Vec<String> = expanded
             .iter()
             .map(|item| {
                 let relative = crate::attachments::attachment_relative(&item.local_path);
@@ -283,36 +293,10 @@ impl Session {
             })
             .collect();
         let mentions = mentions.join("\n");
-        let footer = self.attachment_footer(attachments).await;
+        let footer = attachment_footer(&project, &expanded, needs_video_hint);
         let parts = [text, &mentions].map(str::trim);
         let words: Vec<&str> = parts.into_iter().filter(|part| !part.is_empty()).collect();
         format!("{}\n\n{footer}", words.join("\n"))
-    }
-
-    /// Reference staged chips by guest path; the CLI reads them itself.
-    async fn attachment_footer(&self, attachments: &[StagedAttachment]) -> String {
-        if attachments.is_empty() {
-            return String::new();
-        }
-        let project = self.active_project_dir().await.unwrap_or_default();
-        let mut lines = vec!["[Attached files]".to_owned()];
-        for item in attachments {
-            let relative = crate::attachments::attachment_relative(&item.local_path);
-            lines.push(format!(
-                "- {} ({}, {}): {}",
-                item.name,
-                item.kind,
-                item.mime,
-                guest_path_for(&project, &relative)
-            ));
-        }
-        if attachments
-            .iter()
-            .any(|item| item.kind == AttachmentKind::Video)
-        {
-            lines.push(VIDEO_HINT.to_owned());
-        }
-        lines.join("\n")
     }
 
     /// Read the persisted CLI id used for Claude's `--resume` or agy's
@@ -353,6 +337,57 @@ impl Session {
     }
 }
 
+/// Expand internal video keyframes only for CLIs/models that cannot read
+/// video natively, keeping native-video models (e.g. `cli-agy` Gemini) clean.
+fn expand_harness_attachments<'a>(
+    provider_id: &str,
+    model_id: &str,
+    attachments: &'a [StagedAttachment],
+) -> (Vec<&'a StagedAttachment>, bool) {
+    let mut expanded = Vec::with_capacity(attachments.len());
+    let mut needs_video_hint = false;
+    for item in attachments {
+        expanded.push(item);
+        if item.kind == AttachmentKind::Video {
+            let native = matches!(
+                choose_video_strategy(provider_id, model_id, item.size_bytes, 0.0),
+                VideoStrategy::NativeVideo
+            );
+            if !native {
+                needs_video_hint = true;
+                expanded.extend(item.video_frames.iter());
+            }
+        }
+    }
+    (expanded, needs_video_hint)
+}
+
+/// Reference staged chips by guest path; the CLI reads them itself.
+fn attachment_footer(
+    project: &str,
+    attachments: &[&StagedAttachment],
+    needs_video_hint: bool,
+) -> String {
+    if attachments.is_empty() {
+        return String::new();
+    }
+    let mut lines = vec!["[Attached files]".to_owned()];
+    for item in attachments {
+        let relative = crate::attachments::attachment_relative(&item.local_path);
+        lines.push(format!(
+            "- {} ({}, {}): {}",
+            item.name,
+            item.kind,
+            item.mime,
+            guest_path_for(project, &relative)
+        ));
+    }
+    if needs_video_hint {
+        lines.push(VIDEO_HINT.to_owned());
+    }
+    lines.join("\n")
+}
+
 /// Footer guidance so any CLI agent can see video motion through still frames.
 const VIDEO_HINT: &str = "Videos are pre-sampled into the evenly spaced `-frame-NN.jpg` \
      keyframes listed above: open them in order to follow motion, animation and UI changes. \
@@ -377,7 +412,57 @@ mod open_cli_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::selected_harness_model;
+    use super::{attachment_footer, expand_harness_attachments, selected_harness_model};
+    use crate::attachments::{AttachmentKind, StagedAttachment};
+
+    fn sample_video_with_frame() -> StagedAttachment {
+        let frame = StagedAttachment {
+            id: "att-f1".to_owned(),
+            name: "clip-frame-01.jpg".to_owned(),
+            mime: "image/jpeg".to_owned(),
+            size_bytes: 128,
+            guest_path: String::new(),
+            local_path: "/data/p/.mesa/attachments/s1/att-f1-clip-frame-01.jpg".to_owned(),
+            thumbnail: String::new(),
+            kind: AttachmentKind::Image,
+            detail: String::new(),
+            video_frames: Vec::new(),
+        };
+        StagedAttachment {
+            id: "att-v1".to_owned(),
+            name: "clip.mp4".to_owned(),
+            mime: "video/mp4".to_owned(),
+            size_bytes: 1024,
+            guest_path: String::new(),
+            local_path: "/data/p/.mesa/attachments/s1/att-v1-clip.mp4".to_owned(),
+            thumbnail: String::new(),
+            kind: AttachmentKind::Video,
+            detail: "0:11".to_owned(),
+            video_frames: vec![frame],
+        }
+    }
+
+    #[test]
+    fn harness_attachments_expand_video_frames_only_for_non_native_models() {
+        let videos = [sample_video_with_frame()];
+        let (agy_items, agy_hint) =
+            expand_harness_attachments("cli-agy", "gemini-4-neon-xhigh", &videos);
+        assert_eq!(agy_items.len(), 1);
+        assert!(!agy_hint);
+        let agy_footer = attachment_footer("mesa", &agy_items, agy_hint);
+        assert!(agy_footer.contains("clip.mp4"));
+        assert!(!agy_footer.contains("clip-frame-01.jpg"));
+        assert!(!agy_footer.contains("pre-sampled"));
+
+        let (claude_items, claude_hint) =
+            expand_harness_attachments("cli-claude", "sonnet", &videos);
+        assert_eq!(claude_items.len(), 2);
+        assert!(claude_hint);
+        let claude_footer = attachment_footer("mesa", &claude_items, claude_hint);
+        assert!(claude_footer.contains("clip.mp4"));
+        assert!(claude_footer.contains("clip-frame-01.jpg"));
+        assert!(claude_footer.contains("pre-sampled"));
+    }
 
     #[test]
     fn discovered_slugs_reach_the_cli_verbatim() {

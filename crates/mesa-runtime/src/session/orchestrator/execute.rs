@@ -1078,7 +1078,14 @@ impl Session {
             self.emit_queue(session_id).await;
         }
         for turn in said {
-            let text = self.harness_prompt(&turn.text, &turn.attachments).await;
+            let text = self
+                .harness_prompt(
+                    &turn.provider_id,
+                    &turn.model_id,
+                    &turn.text,
+                    &turn.attachments,
+                )
+                .await;
             self.pending_turn_attachments = turn.attachments;
             self.insert_user_words(session_id, &turn.text, mesa_core::now_ms())
                 .await;

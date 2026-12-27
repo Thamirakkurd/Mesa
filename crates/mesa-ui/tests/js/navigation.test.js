@@ -14,7 +14,7 @@ const start = script.indexOf('(function tabSwipe()');
 const end = script.indexOf('}());', start);
 assert.ok(start >= 0 && end > start);
 
-function setup({ motion = 'full', accepted = true, overlay = false, blocked = false } = {}) {
+function setup({ motion = 'full', accepted = true, overlay = false, blocked = false, selected = false } = {}) {
   const handlers = {};
   const requests = [];
   const stage = { contains: () => true };
@@ -37,6 +37,7 @@ function setup({ motion = 'full', accepted = true, overlay = false, blocked = fa
   };
   const window = {
     innerWidth: 360,
+    getSelection() { return { isCollapsed: !selected }; },
     onMesaSwipe(step) { requests.push(step); return accepted; }
   };
   vm.runInNewContext(script.slice(start, end + 5), { document, window });
@@ -90,10 +91,10 @@ test('reduced motion keeps navigation working without the moving preview', () =>
   assert.equal(page.style['--swipe-origin'], '0px');
 });
 
-test('overlays, excluded targets and vertical scrolling never change tabs', () => {
-  for (const options of [{ overlay: true }, { blocked: true }, {}]) {
+test('overlays, excluded targets, active selections and vertical scrolling never change tabs', () => {
+  for (const options of [{ overlay: true }, { blocked: true }, { selected: true }, {}]) {
     const page = setup(options);
-    if (!options.overlay && !options.blocked) page.move(182, 160);
+    if (!options.overlay && !options.blocked && !options.selected) page.move(182, 160);
     page.move(40);
     page.release();
     assert.deepEqual(page.requests, []);

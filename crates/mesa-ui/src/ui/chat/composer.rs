@@ -438,7 +438,13 @@ fn AttachmentStrip(
                         }
                     }
                     if item.kind == "video" {
-                        span { class: "att-badge", "Video" }
+                        span { class: "att-badge",
+                            if item.detail.is_empty() {
+                                "Video"
+                            } else {
+                                "{item.detail}"
+                            }
+                        }
                     }
                     button {
                         class: "att-remove",

@@ -18,7 +18,7 @@ use crate::bridge;
 use crate::chat::StreamingDoc;
 use crate::model::{ActiveStreamState, AppModel};
 use crate::ui::chat::composer::autosize_composer;
-use crate::ui::chat::copy::{CopyButton, CopySource, SelectTextButton};
+use crate::ui::chat::copy::{CopyButton, CopySource};
 use crate::ui::chat::message::render_tail;
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::pattern::Pattern;
@@ -163,16 +163,10 @@ pub fn OrchestratorRunRow(
                         CopyButton {
                             app,
                             stream,
-                            source: CopySource::Text(report.clone()),
+                            source: CopySource::Text(report),
                             label: "Copy report".to_owned(),
                             what: "report".to_owned(),
                             pill: true,
-                        }
-                        SelectTextButton {
-                            app,
-                            stream,
-                            source: CopySource::Text(report),
-                            what: "report".to_owned(),
                         }
                     }
                 }
@@ -283,11 +277,10 @@ pub(crate) fn PromptCopy(
             CopyButton {
                 app,
                 stream,
-                source: source.clone(),
+                source,
                 label: "Copy prompt".to_owned(),
                 what: "prompt".to_owned(),
             }
-            SelectTextButton { app, stream, source, what: "prompt".to_owned() }
         }
     }
 }
@@ -392,12 +385,11 @@ fn OrchestratorStep(
                     CopyButton {
                         app,
                         stream,
-                        source: copy_source.clone(),
+                        source: copy_source,
                         label: "Copy step".to_owned(),
                         what: "step".to_owned(),
                         pill: true,
                     }
-                    SelectTextButton { app, stream, source: copy_source, what: "step".to_owned() }
                 }
             }
             StepActions { run_id, section: section.clone(), awaiting }

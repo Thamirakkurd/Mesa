@@ -571,6 +571,11 @@
     return true;
   }
 
+  function hasTextSelection() {
+    var sel = window.getSelection && window.getSelection();
+    return !!(sel && !sel.isCollapsed);
+  }
+
   // Capture phase: the tap belongs to the code block's own Copy button, so
   // it must not reach the message's click handler (no second action).
   document.addEventListener('click', function (event) {
@@ -718,7 +723,7 @@
           showArrow(el, false);
         }
         lastHeights[id] = height;
-        if (state.pinned[id] !== false && !state.gliding) {
+        if (state.pinned[id] !== false && !state.gliding && !hasTextSelection()) {
           el.scrollTop = height;
         }
       }
@@ -1007,6 +1012,7 @@
     copyText: copyText,
     focusSelectable: focusSelectable,
     selectAllIn: selectAllIn,
+    hasTextSelection: hasTextSelection,
     termKey: termKey,
     toggleCtrl: toggleCtrl,
     focusTerminal: focusTerminal,

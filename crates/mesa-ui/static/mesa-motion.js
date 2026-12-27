@@ -126,6 +126,11 @@
     return !!document.querySelector(':is(.scrim, .pop-scrim, .action-scrim, .sheet, .action-sheet):not(.leaving)');
   }
 
+  function hasSelection() {
+    var sel = window.getSelection && window.getSelection();
+    return !!(sel && !sel.isCollapsed);
+  }
+
   function scrollsSideways(node, stop) {
     for (var el = node; el && el !== stop; el = el.parentElement) {
       if (el.scrollWidth > el.clientWidth + 1) {
@@ -158,7 +163,7 @@
     var target = event.target;
     var stage = document.querySelector('.stage');
     if (!stage || !target || !target.closest || !stage.contains(target)) { return; }
-    if (target.closest(BLOCK) || scrollsSideways(target, stage) || overlayOpen()) { return; }
+    if (target.closest(BLOCK) || scrollsSideways(target, stage) || overlayOpen() || hasSelection()) { return; }
     var touch = event.touches[0];
     var width = window.innerWidth || document.documentElement.clientWidth;
     if (touch.clientX < EDGE_DEAD_PX || touch.clientX > width - EDGE_DEAD_PX) { return; }
@@ -167,6 +172,11 @@
 
   document.addEventListener('touchmove', function (event) {
     if (!swipe) { return; }
+    if (hasSelection()) {
+      if (swipe.pane) { reset(swipe.pane, true); }
+      swipe = null;
+      return;
+    }
     if (event.touches.length !== 1) {
       if (swipe.pane) { reset(swipe.pane, true); }
       swipe = null;

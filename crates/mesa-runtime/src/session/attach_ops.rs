@@ -99,32 +99,23 @@ impl Session {
                 self.emit_attachments().await;
                 self.emit_notice("files", true, "Attachment staged").await;
                 if is_video {
-                    // Probe/ffmpeg install/keyframe extraction can take minutes,
-                    // so it runs detached and posts `AuxEvent::VideoPrepared`
-                    // back to the actor; the chip is already visible and keeps
-                    // its id and position, with frames inserted right after it.
+                    // Probe duration/poster thumbnail and extract fallback
+                    // keyframes quietly in the background. Frames stay attached
+                    // inside the video item and never appear as extra UI chips.
                     if let Some(launcher) = self.shared.launcher() {
                         let workspace = self.shared.workspace_root();
                         let project = self.active_project_dir().await.unwrap_or_default();
                         let tx = self.aux_tx.clone();
-                        self.emit_notice("files", true, "Extracting video frames…")
-                            .await;
                         tokio::spawn(async move {
-                            let (name, frames) =
+                            let prepared =
                                 prepare_video(&launcher, &workspace, &project, &attachment).await;
                             let _ = tx.send(AuxEvent::VideoPrepared {
                                 id: attachment.id,
-                                name,
-                                frames,
+                                thumbnail: prepared.thumbnail,
+                                detail: prepared.detail,
+                                frames: prepared.frames,
                             });
                         });
-                    } else {
-                        self.emit_notice(
-                            "files",
-                            false,
-                            "Video frames need a guest shell — open Ubuntu once, then re-attach",
-                        )
-                        .await;
                     }
                 }
             }
@@ -219,17 +210,34 @@ impl Session {
     }
 }
 
-/// Probe a staged video and extract keyframes as image chips.
+/// Background result for one staged video: poster thumbnail, `m:ss` duration
+/// badge, and hidden keyframes kept for image-only models.
+#[derive(Default)]
+struct PreparedVideo {
+    thumbnail: String,
+    detail: String,
+    frames: Vec<StagedAttachment>,
+}
+
+/// Format a video duration in seconds as `m:ss` (e.g. `0:11`, `1:05`).
+fn format_video_duration(duration_secs: f64) -> String {
+    if !duration_secs.is_finite() || duration_secs <= 0.0 {
+        return String::new();
+    }
+    let total = duration_secs.round() as u64;
+    format!("{}:{:02}", total / 60, total % 60)
+}
+
+/// Probe a staged video for its poster thumbnail, duration and internal keyframes.
 ///
-/// Runs detached from the session actor (spawned by `on_media_picked`). Returns the display name (with
-/// metadata/frame suffixes) and any staged frame attachments; every failure
-/// is non-fatal and simply yields the original name with no frames.
+/// Runs detached from the session actor (spawned by `on_media_picked`). Every
+/// failure is non-fatal and leaves the video chip intact with no extra chips.
 async fn prepare_video(
     launcher: &ShellLauncher,
     workspace: &Path,
     project: &str,
     attachment: &StagedAttachment,
-) -> (String, Vec<StagedAttachment>) {
+) -> PreparedVideo {
     let relative = attachments::attachment_relative(&attachment.local_path);
     let guest = guest_path_for(project, &relative);
     let bind = Some(workspace.to_path_buf());
@@ -242,7 +250,7 @@ async fn prepare_video(
             // this every video silently yielded zero frames.
             let install = crate::devtools::install_script("ffmpeg").unwrap_or_default();
             if install.is_empty() {
-                return (attachment.name.clone(), Vec::new());
+                return PreparedVideo::default();
             }
             let installed =
                 guest_output(launcher, &install, Duration::from_secs(180), bind.clone())
@@ -251,24 +259,20 @@ async fn prepare_video(
                         String::from_utf8_lossy(&out).contains(crate::devtools::SENTINEL)
                     });
             if !installed {
-                return (
-                    format!("{} · ffmpeg unavailable in guest", attachment.name),
-                    Vec::new(),
-                );
+                return PreparedVideo::default();
             }
             match probe_video(launcher, &probe, bind.clone()).await {
                 Some(raw) => raw,
-                None => return (attachment.name.clone(), Vec::new()),
+                None => return PreparedVideo::default(),
             }
         }
     };
-    let Some((duration, width, height, codec)) =
+    let Some((duration, _width, _height, _codec)) =
         crate::attachments::video::parse_ffprobe(&String::from_utf8_lossy(&raw))
     else {
-        return (attachment.name.clone(), Vec::new());
+        return PreparedVideo::default();
     };
-    let summary = crate::attachments::video::metadata_summary(duration, width, height, &codec);
-    let mut name = format!("{} · {summary}", attachment.name);
+    let detail = format_video_duration(duration);
     let strategy =
         crate::attachments::video::choose_video_strategy("", "", attachment.size_bytes, duration);
     use crate::attachments::video::VideoStrategy;
@@ -287,13 +291,22 @@ async fn prepare_video(
             let frames = tokio::task::spawn_blocking(move || stage_video_frames(&staged))
                 .await
                 .unwrap_or_default();
-            if !frames.is_empty() {
-                name = format!("{} · {} frames", attachment.name, frames.len());
-            }
-            return (name, frames);
+            let thumbnail = frames
+                .first()
+                .map(|frame| frame.thumbnail.clone())
+                .unwrap_or_default();
+            return PreparedVideo {
+                thumbnail,
+                detail,
+                frames,
+            };
         }
     }
-    (name, Vec::new())
+    PreparedVideo {
+        thumbnail: String::new(),
+        detail,
+        frames: Vec::new(),
+    }
 }
 
 /// Run the ffprobe script; `None` unless it printed the success sentinel.
@@ -376,5 +389,13 @@ mod recent_media_tests {
         assert!(items[0].video);
         assert_eq!(super::parse_recent_media("nope").0.len(), 0);
         assert!(super::parse_recent_media(r#"{"denied":true}"#).1);
+    }
+
+    #[test]
+    fn video_duration_formats_compact_badge() {
+        assert_eq!(super::format_video_duration(11.4), "0:11");
+        assert_eq!(super::format_video_duration(65.0), "1:05");
+        assert_eq!(super::format_video_duration(0.0), "");
+        assert_eq!(super::format_video_duration(f64::NAN), "");
     }
 }
