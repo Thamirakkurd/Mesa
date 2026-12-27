@@ -17,9 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use mesa_core::now_ms;
-use mesa_proto::{
-    HarnessId, McpServerConfig, McpTestResult, QuotaSettings, SectionedSettings,
-};
+use mesa_proto::{HarnessId, McpServerConfig, McpTestResult, QuotaSettings, SectionedSettings};
 use serde_json::{json, Value};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::{oneshot, Notify, Semaphore};
@@ -377,9 +375,9 @@ impl AgentsService {
             .map_err(|_| "Could not request delegation approval.".to_owned())?;
         match rx.await {
             Ok((true, _)) => Ok(()),
-            Ok((false, Some(reason))) if !reason.trim().is_empty() => {
-                Err(format!("User denied delegating to {provider_id}/{model_id}: {reason}"))
-            }
+            Ok((false, Some(reason))) if !reason.trim().is_empty() => Err(format!(
+                "User denied delegating to {provider_id}/{model_id}: {reason}"
+            )),
             _ => Err(format!(
                 "User denied delegating to {provider_id}/{model_id}."
             )),
@@ -473,8 +471,7 @@ impl AgentsService {
                         .to_owned(),
                 );
             }
-            let target =
-                runner::resolve_target(&task.provider, task.model.as_deref(), &snap)?;
+            let target = runner::resolve_target(&task.provider, task.model.as_deref(), &snap)?;
             let role_label = task
                 .role
                 .as_deref()
@@ -575,9 +572,10 @@ impl AgentsService {
                 let repo = edit_repo_dir
                     .clone()
                     .ok_or_else(|| "Missing Git repo for edit worktree.".to_owned())?;
-                let launcher = snap.launcher.clone().ok_or_else(|| {
-                    "Linux shell unavailable for worktree creation.".to_owned()
-                })?;
+                let launcher = snap
+                    .launcher
+                    .clone()
+                    .ok_or_else(|| "Linux shell unavailable for worktree creation.".to_owned())?;
                 let git = GitContext::new(launcher, snap.workspace_root.clone());
                 let wt_dir = worktree::worktree_dir(&snap.workspace_root, "agents", seq as u32);
                 let branch = format!("mesa/agents/{agent_id}");
@@ -671,11 +669,7 @@ impl AgentsService {
     }
 
     /// Check status and outputs of specific or all delegated workers, optionally waiting.
-    pub async fn check_agents(
-        &self,
-        agent_ids: Vec<String>,
-        wait: bool,
-    ) -> Result<Value, String> {
+    pub async fn check_agents(&self, agent_ids: Vec<String>, wait: bool) -> Result<Value, String> {
         let targets: Vec<(String, Arc<Notify>)> = {
             let map = self.workers.lock().unwrap_or_else(PoisonError::into_inner);
             if agent_ids.is_empty() {
@@ -719,16 +713,7 @@ impl AgentsService {
             return Err("message cannot be empty.".to_owned());
         }
         let snap = Arc::new(self.runtime_snapshot().await?);
-        let (
-            target,
-            role_label,
-            mode,
-            prior_turns,
-            cli_session_id,
-            worktree_dir,
-            cancel,
-            notify,
-        ) = {
+        let (target, role_label, mode, prior_turns, cli_session_id, worktree_dir, cancel, notify) = {
             let mut map = self.workers.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(worker) = map.get_mut(agent_id) else {
                 return Err(format!("Unknown agent_id '{agent_id}'."));
@@ -738,7 +723,10 @@ impl AgentsService {
                     "Agent '{agent_id}' is still running; wait for it with check_agents first."
                 ));
             }
-            if matches!(worker.status, WorkerStatus::Merged | WorkerStatus::Discarded) {
+            if matches!(
+                worker.status,
+                WorkerStatus::Merged | WorkerStatus::Discarded
+            ) {
                 return Err(format!(
                     "Agent '{agent_id}' is already {}; spawn a new worker instead.",
                     worker.status.as_str()
@@ -826,7 +814,13 @@ impl AgentsService {
             let Some(br) = worker.branch.clone() else {
                 return Err("Missing branch name for merge.".to_owned());
             };
-            (repo, wt, br, worker.role_label.clone(), worker.commit_sha.clone())
+            (
+                repo,
+                wt,
+                br,
+                worker.role_label.clone(),
+                worker.commit_sha.clone(),
+            )
         };
 
         if commit_sha.is_none() {
@@ -1005,11 +999,7 @@ impl AgentsService {
                 )
                 .await
             }
-            ResolvedTarget::Harness {
-                id,
-                model_id,
-                ..
-            } => {
+            ResolvedTarget::Harness { id, model_id, .. } => {
                 runner::run_cli_worker(
                     &agent_id,
                     &chat_session_id,
@@ -1044,8 +1034,7 @@ impl AgentsService {
                         String::new()
                     };
                     let diff = if sha.is_some() {
-                        worktree::bounded_diff_text(&git, &wt, "HEAD~1", "HEAD")
-                            .unwrap_or_default()
+                        git.run(&wt, None, &["diff", "HEAD~1..HEAD"]).unwrap_or_default()
                     } else {
                         String::new()
                     };

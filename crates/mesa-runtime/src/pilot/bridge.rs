@@ -28,9 +28,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::{mcp::PilotServer, PilotService};
-use crate::agents::{
-    mcp as agents_mcp, AgentsService, DELEGATE_DEPTH_ENV, DELEGATE_MODE_ENV,
-};
+use crate::agents::{mcp as agents_mcp, AgentsService, DELEGATE_DEPTH_ENV, DELEGATE_MODE_ENV};
 use crate::kling::{mcp as kling_mcp, KlingService};
 use crate::own_tasks::mcp::{ARGUMENT, CHAT_ENV};
 use crate::own_tasks::{DeskPort, Place};

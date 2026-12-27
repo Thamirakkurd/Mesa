@@ -145,14 +145,8 @@ async fn call_tool(
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_owned();
-                let model = item
-                    .get("model")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let role = item
-                    .get("role")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
+                let model = item.get("model").and_then(Value::as_str).map(str::to_owned);
+                let role = item.get("role").and_then(Value::as_str).map(str::to_owned);
                 let mode = DelegateMode::parse(item.get("mode").and_then(Value::as_str));
                 let prompt = item
                     .get("prompt")
@@ -388,6 +382,8 @@ mod tests {
     fn api_tool_defs_match_free_tools_count() {
         let defs = api_tool_defs();
         assert_eq!(defs.len(), FREE_TOOLS.len());
-        assert!(defs.iter().all(|d| d.server_id == crate::mcp::AGENTS_SERVER_ID));
+        assert!(defs
+            .iter()
+            .all(|d| d.server_id == crate::mcp::AGENTS_SERVER_ID));
     }
 }

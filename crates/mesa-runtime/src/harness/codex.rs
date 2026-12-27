@@ -20,8 +20,8 @@ use super::permissions::{effective_perm_mode, PermMode};
 use super::plan::ask;
 use super::run::{HarnessRun, PermissionReply, LAUNCH_TOKEN_ENV};
 use super::stream::{is_auth_error, truncate_chars, HarnessEvent, HarnessParser, Usage};
-use crate::mcp::sync::{free_tools, CODEX_CONFIG_REL};
 use crate::agents::{DELEGATE_DEPTH_ENV, DELEGATE_MODE_ENV};
+use crate::mcp::sync::{free_tools, CODEX_CONFIG_REL};
 use crate::own_tasks::mcp::CHAT_ENV;
 use crate::shell::ShellLauncher;
 
@@ -140,7 +140,12 @@ fn codex_servers(written: &Value) -> Value {
             // A server gets no variables of Codex but those that are named here.
             one.insert(
                 "env_vars".to_owned(),
-                json!([CHAT_ENV, LAUNCH_TOKEN_ENV, DELEGATE_DEPTH_ENV, DELEGATE_MODE_ENV]),
+                json!([
+                    CHAT_ENV,
+                    LAUNCH_TOKEN_ENV,
+                    DELEGATE_DEPTH_ENV,
+                    DELEGATE_MODE_ENV
+                ]),
             );
         }
         if let Some(free) = free_tools(name) {

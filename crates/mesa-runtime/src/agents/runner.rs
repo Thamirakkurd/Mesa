@@ -210,20 +210,13 @@ pub(crate) async fn run_api_worker(
         );
         if !rel_root.is_empty() {
             let project = ProjectSummary {
-                name: rel_root
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or(&rel_root)
-                    .to_owned(),
+                name: rel_root.rsplit('/').next().unwrap_or(&rel_root).to_owned(),
                 root_path: rel_root.clone(),
                 ..ProjectSummary::default()
             };
-            if let Some(ctx) = collect_workspace_context(
-                snap.launcher.as_ref(),
-                &snap.workspace_root,
-                &project,
-            )
-            .await
+            if let Some(ctx) =
+                collect_workspace_context(snap.launcher.as_ref(), &snap.workspace_root, &project)
+                    .await
             {
                 let block = render_workspace_block(&ctx, false, false);
                 system.push_str("\n\n");

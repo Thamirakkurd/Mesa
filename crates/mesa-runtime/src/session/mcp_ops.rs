@@ -594,7 +594,7 @@ impl Session {
         }
     }
 
-    async fn build_agents_runtime_snapshot(&self) -> crate::agents::AgentsRuntimeSnapshot {
+    async fn build_agents_runtime_snapshot(&mut self) -> crate::agents::AgentsRuntimeSnapshot {
         let data = self.load_app_data().await;
         let active_project_root = data.as_ref().and_then(|d| {
             let pid = d.active_project_id.as_deref()?;
