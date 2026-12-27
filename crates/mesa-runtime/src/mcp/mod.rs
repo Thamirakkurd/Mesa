@@ -6,6 +6,7 @@
 //! never read from SQLite or written back there.
 
 pub mod probe;
+pub mod remote;
 pub mod sync;
 
 pub use mesa_proto::{

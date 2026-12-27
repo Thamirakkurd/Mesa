@@ -133,6 +133,7 @@ impl MesaDaemon {
                 Some(shared.kling()),
                 Some(shared.web_mcp()),
                 Some(shared.agents()),
+                shared.remote_mcp(),
             ))
             .unwrap_or_else(|err| {
                 log::error!("mesa-pilot bridge did not start: {err}");

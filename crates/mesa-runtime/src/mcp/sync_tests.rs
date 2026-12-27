@@ -463,3 +463,28 @@ fn malformed_existing_configs_are_never_clobbered() {
     assert!(error.contains("not valid JSON"));
     assert_eq!(fs::read_to_string(&claude_path).expect("file"), "{not json");
 }
+
+#[test]
+fn agy_reaches_a_remote_server_through_mesa_and_the_others_by_themselves() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let (rootfs, workspace) = roots(temp.path());
+    let mut server = stdio_server("far", None);
+    server.transport = McpTransport::Http;
+    server.url = "https://example.test/mcp".to_owned();
+    server.headers = vec![secret_entry("authorization", "mcp_secret:far")];
+    let servers = [server];
+    let secrets = collect_secrets(&servers, |_| Some("s3cret".to_owned()));
+    sync_all(&rootfs, &workspace, None, &servers, &secrets).expect("sync");
+    let agy_path = rootfs.join("root/.gemini/config/mcp_config.json");
+    let through_mesa = json!({
+        "type": "stdio",
+        "command": "/usr/local/bin/mesa-pilot",
+        "args": ["http", "mcp-far"],
+    });
+    assert_eq!(read(&agy_path)["mcpServers"]["far"], through_mesa);
+    for other in ["root/.claude.json", "root/.codex/mesa-mcp.json"] {
+        let entry = &read(&rootfs.join(other))["mcpServers"]["far"];
+        assert_eq!(entry["url"], "https://example.test/mcp");
+        assert_eq!(entry["headers"]["authorization"], "s3cret");
+    }
+}

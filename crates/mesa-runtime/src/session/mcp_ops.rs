@@ -233,6 +233,7 @@ impl Session {
         let shared = std::sync::Arc::clone(&self.shared);
         let joined = tokio::task::spawn_blocking(move || {
             let secrets = sync::collect_secrets(&servers, |slot| shared.provider_key(slot));
+            shared.remote_mcp().set(&servers, &secrets);
             let active = active_project.as_ref();
             sync::sync_all(&rootfs, &workspace, active, &servers, &secrets)
         })

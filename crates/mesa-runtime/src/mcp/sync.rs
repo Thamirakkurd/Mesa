@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use mesa_proto::{McpEnvEntry, McpServerConfig, McpTransport, ProjectSummary};
 use serde_json::{json, Map, Value};
 
+use super::remote;
+
 /// Antigravity CLI MCP config, relative to the Ubuntu rootfs.
 pub const ANTIGRAVITY_CONFIG_REL: &str = "root/.gemini/config/mcp_config.json";
 
@@ -27,6 +29,8 @@ pub const CLAUDE_CONFIG_REL: &str = "root/.claude.json";
 pub const CLAUDE_SETTINGS_REL: &str = "root/.claude/settings.json";
 
 const PILOT_SERVER: &str = "mesa-pilot";
+/// The way from a CLI to Mesa (see [`crate::pilot::bridge`]).
+const PILOT_COMMAND: &str = "/usr/local/bin/mesa-pilot";
 
 /// Read-only Pilot inspection tools auto-allowed in Claude settings.
 ///
@@ -160,8 +164,11 @@ pub fn sync_all(
     let mut report = SyncReport::default();
     let mut agy: Vec<&McpServerConfig> = global.clone();
     agy.extend(project.iter().copied());
+    // It would wait for remote servers (see [`super::remote`]).
+    let through_mesa: Vec<McpServerConfig> = agy.iter().map(|server| for_agy(server)).collect();
+    let through_mesa: Vec<&McpServerConfig> = through_mesa.iter().collect();
     report.add(
-        sync_target(&rootfs.join(ANTIGRAVITY_CONFIG_REL), &agy, secrets)?,
+        sync_target(&rootfs.join(ANTIGRAVITY_CONFIG_REL), &through_mesa, secrets)?,
         agy.len(),
     );
     report.add(
@@ -559,6 +566,18 @@ fn mcp_entries(document: &Value) -> Result<Map<String, Value>, String> {
     }
 }
 
+/// A remote server as a program that `agy` starts. Its address and secrets stay with Mesa.
+fn for_agy(server: &McpServerConfig) -> McpServerConfig {
+    let mut server = server.clone();
+    if remote::relayed(&server) {
+        server.transport = McpTransport::Stdio;
+        PILOT_COMMAND.clone_into(&mut server.command);
+        server.args = vec![remote::ARGUMENT.to_owned(), server.id.clone()];
+        server.env.clear();
+    }
+    server
+}
+
 /// Build the standard MCP entry for one server.
 fn server_json(
     server: &McpServerConfig,
@@ -610,7 +629,10 @@ fn http_json(server: &McpServerConfig, secrets: &HashMap<String, String>) -> Res
 ///
 /// A secret slot never falls back to the stored `value` field: an unresolved
 /// slot is omitted entirely.
-fn entries_json(entries: &[McpEnvEntry], secrets: &HashMap<String, String>) -> Map<String, Value> {
+pub(super) fn entries_json(
+    entries: &[McpEnvEntry],
+    secrets: &HashMap<String, String>,
+) -> Map<String, Value> {
     let mut out = Map::new();
     for entry in entries {
         let key = entry.key.trim();

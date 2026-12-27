@@ -15,16 +15,36 @@ pub struct SseEvent {
 }
 
 /// Stateful decoder turning arbitrary byte chunks into complete SSE events.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct SseDecoder {
     partial: Vec<u8>,
+    /// How much of `partial` is known to hold no newline.
+    searched: usize,
+    limit: usize,
     name: String,
     data: Vec<String>,
+}
+
+impl Default for SseDecoder {
+    fn default() -> Self {
+        Self::with_limit(MAX_PARTIAL_BYTES)
+    }
 }
 
 impl SseDecoder {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// For streams whose single lines may be longer than those of a model.
+    pub fn with_limit(limit: usize) -> Self {
+        Self {
+            partial: Vec::new(),
+            searched: 0,
+            limit,
+            name: String::new(),
+            data: Vec::new(),
+        }
     }
 
     /// Feed a chunk, returning every event completed by it.
@@ -50,20 +70,26 @@ impl SseDecoder {
     /// Consume every complete line currently buffered.
     fn drain(&mut self, out: &mut Vec<SseEvent>, eof: bool) {
         loop {
-            if let Some(pos) = self.partial.iter().position(|b| *b == b'\n') {
+            let unseen = &self.partial[self.searched..];
+            if let Some(pos) = unseen.iter().position(|b| *b == b'\n') {
+                let pos = self.searched + pos;
+                self.searched = 0;
                 let line: Vec<u8> = self.partial.drain(..=pos).collect();
                 self.apply_line(&line, out);
             } else if eof && !self.partial.is_empty() {
+                self.searched = 0;
                 let line = std::mem::take(&mut self.partial);
                 self.apply_line(&line, out);
                 break;
             } else {
-                if self.partial.len() > MAX_PARTIAL_BYTES {
+                if self.partial.len() > self.limit {
                     log::warn!(
-                        "SSE partial line exceeded {MAX_PARTIAL_BYTES} bytes; dropping buffer"
+                        "SSE partial line exceeded {} bytes; dropping buffer",
+                        self.limit
                     );
                     self.partial.clear();
                 }
+                self.searched = self.partial.len();
                 break;
             }
         }

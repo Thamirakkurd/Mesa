@@ -328,7 +328,7 @@ fn targets_mesa_own_service(url: &Url) -> bool {
 
 /// Only `https://`, or plain loopback (which never leaves the device), may be
 /// probed; Mesa's own pilot/draft/llama ports are refused even on loopback.
-fn check_http_target(raw: &str) -> Result<(), String> {
+pub(super) fn check_http_target(raw: &str) -> Result<(), String> {
     let url = Url::parse(raw).map_err(|err| format!("invalid HTTP URL: {err}"))?;
     if targets_mesa_own_service(&url) {
         return Err("refusing to probe Mesa's own loopback service".to_owned());
@@ -361,7 +361,7 @@ fn is_cross_origin_redirect(previous: &[Url], next: &Url) -> bool {
 /// Same-origin redirects are followed unchanged; a cross-origin hop is
 /// refused outright after a short chain, so the secret headers configured for
 /// an MCP server are never replayed to a different host, port or scheme.
-fn strip_secrets_on_cross_origin_redirect() -> Policy {
+pub(super) fn strip_secrets_on_cross_origin_redirect() -> Policy {
     Policy::custom(|attempt| {
         if attempt.previous().len() > 5 {
             return attempt.stop();

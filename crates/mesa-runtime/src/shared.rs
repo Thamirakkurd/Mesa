@@ -42,6 +42,8 @@ pub struct Shared {
     web_mcp: Arc<crate::web_mcp::WebMcpService>,
     /// Built-in Orchestrator V3 (`mesa-agents`) delegation service.
     agents: Arc<crate::agents::AgentsService>,
+    /// The user's remote MCP servers, for the CLIs that reach them through the bridge.
+    remote_mcp: Arc<crate::mcp::remote::RemoteServers>,
     /// Loopback port of the daemon's MCP bridge; 0 until it is bound.
     pilot_port: AtomicU16,
     /// The way to the triggers and tasks of models, and what comes out at its end.
@@ -107,6 +109,7 @@ impl Shared {
             kling,
             web_mcp,
             agents,
+            remote_mcp: Arc::default(),
             pilot_port: AtomicU16::new(0),
             desk,
             desk_asks: Mutex::new(Some(desk_asks)),
@@ -176,6 +179,10 @@ impl Shared {
     /// Shared handle to the built-in Orchestrator V3 (`mesa-agents`) delegation service.
     pub fn agents(&self) -> Arc<crate::agents::AgentsService> {
         Arc::clone(&self.agents)
+    }
+
+    pub fn remote_mcp(&self) -> Arc<crate::mcp::remote::RemoteServers> {
+        Arc::clone(&self.remote_mcp)
     }
 
     /// Shared handle to the built-in Reddit, X and YouTube research MCP router.
