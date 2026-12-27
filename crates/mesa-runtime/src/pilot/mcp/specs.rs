@@ -107,18 +107,18 @@ pub(super) fn app_tool_specs() -> Vec<ToolSpec> {
         ),
         tool(
             "watch_logs",
-            "Read the app's logcat tail plus the crash buffer (Rust panics, WebView errors, stack traces).",
+            "Read the app's logcat tail plus its own crashes (Rust panics, WebView errors, stack traces).",
             json!({
                 "package": {"type": "string", "description": "Android package name."},
                 "lines": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 2000,
-                    "description": "Lines per buffer (default 200, max 2000).",
+                    "description": "Lines of the log of each process, and of the crashes (default 200, max 2000).",
                 },
                 "crash_only": {
                     "type": "boolean",
-                    "description": "Only read the crash buffer.",
+                    "description": "Only the crashes.",
                 },
             }),
             &["package"],

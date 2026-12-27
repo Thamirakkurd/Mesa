@@ -3181,20 +3181,14 @@ async fn pilot_watch_logs_single_multi_and_zero_pid() {
     use mesa_daemon::pilot::apps::watch_logs_command;
     // Builder shapes for all three pid cases (Section 2 fix).
     let single = watch_logs_command("com.example.app", &[111], 50);
-    assert!(
-        single.contains("--pid=111") && single.contains("-b crash"),
-        "{single}"
-    );
+    assert!(single.contains("--pid=111"), "{single}");
     let multi = watch_logs_command("com.example.app", &[111, 222], 50);
     assert!(
         multi.contains("--- pid 111 ---") && multi.contains("--pid=222"),
         "{multi}"
     );
     let zero = watch_logs_command("com.example.app", &[], 50);
-    assert!(
-        zero.contains("not running") && zero.contains("-b crash"),
-        "{zero}"
-    );
+    assert!(zero.contains("not running"), "{zero}");
     for cmd in [&single, &multi, &zero] {
         assert!(
             !cmd.contains("2>/dev/null"),
@@ -3232,33 +3226,41 @@ async fn pilot_watch_logs_single_multi_and_zero_pid() {
         "{calls:?}"
     );
 
-    // Zero pids (app already crashed): crash buffer + package filter path.
+    // Zero pids (app already crashed): its crash, and nothing of another app's.
     let dir2 = tempfile::tempdir().expect("tempdir");
     let mock2 = Arc::new(MockRish::new(|cmd| {
         if cmd.contains("pidof") {
             MockOutcome::ok("")
+        } else if cmd.contains("-b crash") {
+            MockOutcome::ok(
+                "12-27 16:00:00.000  500  500 E AndroidRuntime: FATAL EXCEPTION: main\n\
+                 12-27 16:00:00.000  500  500 E AndroidRuntime: Process: com.example.app, PID: 500\n\
+                 12-27 16:00:01.000  600  600 E AndroidRuntime: FATAL EXCEPTION: main\n\
+                 12-27 16:00:01.000  600  600 E AndroidRuntime: Process: org.other, PID: 600\n",
+            )
         } else {
-            MockOutcome::ok("crash-buffer-line\n")
+            MockOutcome::ok("main-buffer-line\n")
         }
     }));
     let service2 = pilot_service_at(dir2.path(), mock2.clone());
     let server2 = PilotServer::new(service2);
-    let response2 = pilot_line(
-        &server2,
-        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
-            "name":"watch_logs","arguments":{"package":"com.example.app","lines":50}}}"#,
-    )
-    .await;
-    assert_eq!(response2["result"]["isError"], false, "{response2}");
+    for crash_only in [false, true] {
+        let request = format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{
+            "name":"watch_logs","arguments":{{"package":"com.example.app","lines":50,
+            "crash_only":{crash_only}}}}}}}"#
+        );
+        let response2 = pilot_line(&server2, &request).await;
+        assert_eq!(response2["result"]["isError"], false, "{response2}");
+        let text2 = response2["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
+        assert!(text2.contains("Process: com.example.app"), "{text2}");
+        assert!(!text2.contains("org.other"), "{text2}");
+        assert_eq!(text2.contains("main-buffer-line"), !crash_only, "{text2}");
+    }
     let calls2 = mock2.calls();
-    assert!(
-        calls2[1].contains("not running") && calls2[1].contains("-b crash"),
-        "{calls2:?}"
-    );
-    let text2 = response2["result"]["content"][0]["text"]
-        .as_str()
-        .expect("text");
-    assert!(text2.contains("crash-buffer-line"), "{text2}");
+    assert!(calls2[1].contains("not running"), "{calls2:?}");
 }
 
 #[tokio::test]

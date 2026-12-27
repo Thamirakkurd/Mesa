@@ -710,43 +710,110 @@ pub fn pidof_command(package: &str) -> Result<String, String> {
     Ok(format!("pidof {}", shell_quote(package)))
 }
 
-/// Crash-buffer-only `logcat`, bounded to `lines` (clamped).
-pub fn crash_only_command(lines: usize) -> String {
-    format!("logcat -b crash -d -t {}", lines.clamp(1, MAX_LOG_LINES))
-}
+/// The crashes Android still has, of every app: [`crashes_of`] keeps those of one.
+pub const CRASHES_COMMAND: &str = "logcat -b crash -d -t 2000";
 
-/// `logcat` for one package from its already-resolved `pids`, plus the
-/// crash buffer. One pid reads that pid directly; several pids (main
-/// process plus e.g. a WebView renderer) read each pid under its own
-/// `--- pid <pid> ---` header; zero pids (the app already crashed or
-/// exited) falls back to the crash buffer plus the main buffer filtered
-/// by package name, under a not-running header. Errors are never
-/// suppressed with `2>/dev/null`.
+/// `logcat` for one package from its already-resolved `pids`. One pid reads
+/// that pid directly; several pids (main process plus e.g. a WebView
+/// renderer) read each pid under its own `--- pid <pid> ---` header; zero
+/// pids (the app already crashed or exited) reads what the main buffer says
+/// about the package, under a not-running header. One entry can have many
+/// lines, so `tail` keeps to `lines` (clamped). Errors are never suppressed
+/// with `2>/dev/null`.
 pub fn watch_logs_command(package: &str, pids: &[u32], lines: usize) -> String {
     let lines = lines.clamp(1, MAX_LOG_LINES);
+    let read = |pid: &u32| format!("logcat -d -t {lines} --pid={pid} | tail -n {lines}");
     match pids {
         [] => {
             let header = shell_quote(&format!("--- {package} is not running (no pid found) ---"));
             format!(
-                "echo {header}; {}; logcat -d -t {lines} | grep -F {}",
-                crash_only_command(lines),
+                "echo {header}; logcat -d -t {MAX_LOG_LINES} | grep -F {} | tail -n {lines}",
                 shell_quote(package)
             )
         }
-        [pid] => format!(
-            "logcat -d -t {lines} --pid={pid}; {}",
-            crash_only_command(lines)
-        ),
+        [pid] => read(pid),
         many => {
-            let mut parts: Vec<String> = Vec::with_capacity(many.len() * 2 + 1);
-            for pid in many {
-                parts.push(format!("echo '--- pid {pid} ---'"));
-                parts.push(format!("logcat -d -t {lines} --pid={pid}"));
-            }
-            parts.push(crash_only_command(lines));
+            let parts: Vec<String> = many
+                .iter()
+                .map(|pid| format!("echo '--- pid {pid} ---'; {}", read(pid)))
+                .collect();
             parts.join("; ")
         }
     }
+}
+
+/// One crash as the log tells it, or one of its two parts: of a native crash the
+/// app itself writes a line, and then another process writes the rest.
+struct Crash<'a> {
+    pid: u32,
+    lines: Vec<&'a str>,
+}
+
+/// The process that wrote a line `12-27 16:31:26.123  1234  1250 E AndroidRuntime: …`.
+fn writer(line: &str) -> Option<u32> {
+    line.split_whitespace().nth(2)?.parse().ok()
+}
+
+fn split_crashes(log: &str) -> Vec<Crash<'_>> {
+    let mut crashes: Vec<Crash<'_>> = Vec::new();
+    for line in log.lines() {
+        let Some(pid) = writer(line) else { continue };
+        let begins = ["FATAL EXCEPTION", "Fatal signal", "*** *** ***"]
+            .iter()
+            .any(|words| line.contains(words));
+        match crashes.last_mut() {
+            Some(crash) if crash.pid == pid && !begins => crash.lines.push(line),
+            _ => crashes.push(Crash {
+                pid,
+                lines: vec![line],
+            }),
+        }
+    }
+    crashes
+}
+
+/// Whether this line says that the crash is of `package` or one of its processes.
+fn tells_app(line: &str, package: &str) -> bool {
+    ["Process: ", ">>> ", "Cmdline: "].iter().any(|mark| {
+        let name = line.split_once(mark).map_or("", |(_, rest)| rest);
+        let name = name.split([' ', ',']).next().unwrap_or_default();
+        name.split(':').next() == Some(package)
+    })
+}
+
+/// The crashes of one app, the newest last, in about `lines` lines. What crashed in other
+/// apps is nobody's business here.
+pub fn crashes_of(log: &str, package: &str, pids: &[u32], lines: usize) -> String {
+    let all = split_crashes(log);
+    let mut known = pids.to_vec();
+    for crash in &all {
+        if crash.lines.iter().any(|line| tells_app(line, package)) {
+            known.push(crash.pid);
+            // `pid: 1234, tid: 1250, name: RenderThread  >>> com.example.app <<<`
+            let told: Option<u32> = crash.lines.iter().find_map(|line| {
+                let (_, rest) = line.split_once(" pid: ")?;
+                rest.split(',').next()?.trim().parse().ok()
+            });
+            known.extend(told);
+        }
+    }
+    let mut room = lines.clamp(1, MAX_LOG_LINES);
+    let mut kept: Vec<String> = Vec::new();
+    // The beginning of a crash says most, and the newest crash matters most.
+    for crash in all.iter().rev().filter(|crash| known.contains(&crash.pid)) {
+        if room == 0 {
+            break;
+        }
+        let shown = crash.lines.len().min(room);
+        room -= shown;
+        let mut text = crash.lines[..shown].join("\n");
+        if shown < crash.lines.len() {
+            text.push_str(&format!("\n… {} more lines", crash.lines.len() - shown));
+        }
+        kept.push(text);
+    }
+    kept.reverse();
+    kept.join("\n")
 }
 
 /// Keep the newest tail of a log, never splitting a UTF-8 character.
@@ -761,16 +828,37 @@ pub fn bounded_log(text: &str, max_bytes: usize) -> String {
     text[start..].to_owned()
 }
 
-/// Final `watch_logs` text: stdout plus stderr, ANSI-stripped and bounded
-/// to [`MAX_LOG_BYTES`] with the shared head+tail compaction so both the
-/// first lines and the newest tail survive a long log.
-pub fn log_output(output: &RishOutput) -> String {
-    let combined = output.combined();
-    let trimmed = combined.trim();
-    if trimmed.is_empty() {
-        return format!("logcat returned no output (exit {})", output.code);
+/// Final `watch_logs` text: the app's own log (stdout plus stderr), then its
+/// crashes, bounded to [`MAX_LOG_BYTES`] with the shared head+tail compaction
+/// so both the first lines and the newest tail survive a long log.
+pub fn log_report(
+    log: Option<&RishOutput>,
+    crashes: &RishOutput,
+    package: &str,
+    pids: &[u32],
+    lines: usize,
+) -> String {
+    let mut text = String::new();
+    if let Some(log) = log {
+        let combined = log.combined();
+        match combined.trim() {
+            "" => text.push_str(&format!("logcat returned no output (exit {})", log.code)),
+            log => text.push_str(log),
+        }
+        text.push('\n');
     }
-    crate::provider::quota::head_tail_truncate(trimmed, MAX_LOG_BYTES)
+    let own = crashes_of(&crashes.stdout_text(), package, pids, lines);
+    if !own.is_empty() {
+        text.push_str(&format!("--- crashes of {package} ---\n{own}"));
+    } else if crashes.code == 0 {
+        text.push_str(&format!("no crash of {package} is in the log"));
+    } else {
+        text.push_str(&format!(
+            "the crashes could not be read (exit {})",
+            crashes.code
+        ));
+    }
+    crate::provider::quota::head_tail_truncate(&text, MAX_LOG_BYTES)
 }
 
 #[cfg(test)]

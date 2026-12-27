@@ -1,8 +1,8 @@
 use super::{
-    app_and_rest, best_package_match, bounded_log, crash_only_command, dumpsys_package_command,
+    app_and_rest, best_package_match, bounded_log, crashes_of, dumpsys_package_command,
     force_stop_command, install_apk_stdin_command, install_apk_stdin_command_at,
     install_staged_command, install_staging_path, is_update_incompatible, known_app_package,
-    launch_app_command, log_output, looks_like_package, looks_like_site, looks_like_url,
+    launch_app_command, log_report, looks_like_package, looks_like_site, looks_like_url,
     parse_apps, parse_dumpsys_version, parse_incompatible_package, parse_installed_package,
     parse_packages, parse_pids, parse_resumed_activity, pidof_command, resolve_open_target,
     return_to_mesa_command, return_to_mesa_component, uninstall_command, valid_package,
@@ -223,13 +223,10 @@ fn watch_logs_resolves_pids_in_rust_then_reads_each_pid() {
     assert_eq!(parse_pids(""), Vec::<u32>::new());
     assert_eq!(parse_pids("nope 42 x\n"), vec![42]);
 
-    // One pid: direct `--pid` read plus the crash buffer, no shell
-    // command substitution and no suppressed stderr.
+    // One pid: direct `--pid` read, no shell command substitution and no
+    // suppressed stderr.
     let single = watch_logs_command("com.thamir.mesa.dev", &[1234], 500);
-    assert_eq!(
-        single,
-        "logcat -d -t 500 --pid=1234; logcat -b crash -d -t 500"
-    );
+    assert_eq!(single, "logcat -d -t 500 --pid=1234 | tail -n 500");
     assert!(!single.contains("$("));
     assert!(!single.contains("2>/dev/null"));
 
@@ -237,27 +234,78 @@ fn watch_logs_resolves_pids_in_rust_then_reads_each_pid() {
     let multi = watch_logs_command("com.thamir.mesa.dev", &[1234, 5678], 500);
     assert_eq!(
         multi,
-        "echo '--- pid 1234 ---'; logcat -d -t 500 --pid=1234; \
-         echo '--- pid 5678 ---'; logcat -d -t 500 --pid=5678; \
-         logcat -b crash -d -t 500"
+        "echo '--- pid 1234 ---'; logcat -d -t 500 --pid=1234 | tail -n 500; \
+         echo '--- pid 5678 ---'; logcat -d -t 500 --pid=5678 | tail -n 500"
     );
 
-    // Zero pids (already crashed/exited): crash buffer plus the main
-    // buffer filtered by package name, under a not-running header.
-    let none = watch_logs_command("com.thamir.mesa.dev", &[], 500);
+    // Zero pids (already crashed/exited): the main buffer filtered by
+    // package name, under a not-running header.
+    let none = watch_logs_command("com.thamir.mesa.dev", &[], 12);
     assert_eq!(
         none,
         "echo '--- com.thamir.mesa.dev is not running (no pid found) ---'; \
-         logcat -b crash -d -t 500; \
-         logcat -d -t 500 | grep -F 'com.thamir.mesa.dev'"
+         logcat -d -t 2000 | grep -F 'com.thamir.mesa.dev' | tail -n 12"
     );
     assert!(!none.contains("2>/dev/null"));
 
-    assert_eq!(crash_only_command(99_999), "logcat -b crash -d -t 2000");
-    assert_eq!(crash_only_command(0), "logcat -b crash -d -t 1");
     assert_eq!(
         watch_logs_command("com.thamir.mesa", &[7], 99_999),
-        "logcat -d -t 2000 --pid=7; logcat -b crash -d -t 2000"
+        "logcat -d -t 2000 --pid=7 | tail -n 2000"
+    );
+    assert_eq!(
+        watch_logs_command("com.thamir.mesa", &[7], 0),
+        "logcat -d -t 1 --pid=7 | tail -n 1"
+    );
+}
+
+/// The crash log of a phone with three apps in it.
+const CRASHES: &str = "--------- beginning of crash
+12-27 10:00:00.000  500  500 E AndroidRuntime: FATAL EXCEPTION: main
+12-27 10:00:00.000  500  500 E AndroidRuntime: Process: com.bank.app, PID: 500
+12-27 10:00:00.000  500  500 E AndroidRuntime: java.lang.Exception: account of com.example.app
+12-27 11:00:00.000  600  600 E AndroidRuntime: FATAL EXCEPTION: main
+12-27 11:00:00.000  600  600 E AndroidRuntime: Process: com.example.app, PID: 600
+12-27 11:00:00.000  600  600 E AndroidRuntime: java.lang.Exception: first
+12-27 11:00:00.000  600  600 E AndroidRuntime: \tat com.example.app.Main.run(Main.kt:1)
+12-27 12:00:00.000  700  712 F libc    : Fatal signal 11 (SIGSEGV), code 1 in tid 712 (Render)
+12-27 12:00:00.500  799  799 F DEBUG   : *** *** *** *** *** *** *** ***
+12-27 12:00:00.500  799  799 F DEBUG   : Cmdline: com.example.app:gpu
+12-27 12:00:00.500  799  799 F DEBUG   : pid: 700, tid: 712, name: Render  >>> com.example.app:gpu <<<
+12-27 12:00:00.500  799  799 F DEBUG   : signal 11 (SIGSEGV)
+12-27 13:00:00.000  800  800 E AndroidRuntime: FATAL EXCEPTION: main
+12-27 13:00:00.000  800  800 E AndroidRuntime: Process: com.example.app2, PID: 800
+12-27 13:00:00.000  900  901 F libc    : Fatal signal 6 (SIGABRT) in tid 901 (Chat)
+";
+
+#[test]
+fn only_the_crashes_of_the_asked_app_are_told() {
+    let told = crashes_of(CRASHES, "com.example.app", &[], 200);
+    for own in [
+        "java.lang.Exception: first",
+        "Main.kt:1",
+        "Fatal signal 11",
+        "signal 11 (SIGSEGV)",
+    ] {
+        assert!(told.contains(own), "{own}: {told}");
+    }
+    for other in ["bank", "app2", "SIGABRT", "beginning"] {
+        assert!(!told.contains(other), "{other}: {told}");
+    }
+    assert!(told.starts_with("12-27 11:00") && told.ends_with("signal 11 (SIGSEGV)"));
+    // An app that still runs is known by its process.
+    let running = crashes_of(CRASHES, "org.chat", &[900], 200);
+    assert!(running.contains("SIGABRT") && running.lines().count() == 1);
+    assert_eq!(crashes_of(CRASHES, "org.nobody", &[], 200), "");
+    assert_eq!(crashes_of("", "com.example.app", &[], 200), "");
+}
+
+#[test]
+fn few_lines_show_the_beginning_of_the_newest_crash() {
+    let told = crashes_of(CRASHES, "com.example.app", &[], 2);
+    assert_eq!(told.lines().count(), 3, "{told}");
+    assert!(
+        told.contains("*** ***") && told.ends_with("… 2 more lines"),
+        "{told}"
     );
 }
 
@@ -277,14 +325,31 @@ fn logs_are_bounded_and_keep_the_newest_tail() {
         stdout: Vec::new(),
         stderr: String::new(),
     };
-    assert!(log_output(&empty).contains("no output"));
+    let report = |log: &RishOutput| log_report(Some(log), &empty, "com.example.app", &[], 200);
+    assert!(report(&empty).contains("no output"));
+    assert!(report(&empty).ends_with("no crash of com.example.app is in the log"));
     let visible = RishOutput {
         code: 0,
         stdout: b"FATAL EXCEPTION: main\n".to_vec(),
         stderr: "W WebView: console error".to_owned(),
     };
-    assert!(log_output(&visible).contains("FATAL EXCEPTION"));
-    assert!(log_output(&visible).contains("WebView"));
+    assert!(report(&visible).contains("FATAL EXCEPTION"));
+    assert!(report(&visible).contains("WebView"));
+    let crashed = RishOutput {
+        code: 0,
+        stdout: CRASHES.as_bytes().to_vec(),
+        stderr: String::new(),
+    };
+    let only = log_report(None, &crashed, "com.example.app", &[], 200);
+    assert!(
+        only.starts_with("--- crashes of com.example.app ---\n12-27 11:00"),
+        "{only}"
+    );
+    let failed = RishOutput {
+        code: 1,
+        ..empty.clone()
+    };
+    assert!(log_report(None, &failed, "com.example.app", &[], 9).contains("(exit 1)"));
 }
 
 #[test]
@@ -297,15 +362,20 @@ fn watch_logs_output_keeps_head_and_tail_within_the_bound() {
         stdout: body.into_bytes(),
         stderr: String::new(),
     };
-    let text = log_output(&output);
+    let none = RishOutput {
+        code: 0,
+        stdout: Vec::new(),
+        stderr: String::new(),
+    };
+    let text = log_report(Some(&output), &none, "com.example.app", &[], 2000);
     assert!(text.len() <= MAX_LOG_BYTES, "len {}", text.len());
     assert!(text.starts_with("log line 0\n"), "{:.40}", text);
     assert!(
-        text.ends_with("log line 4999"),
+        text.contains("log line 4999\nno crash of"),
         "{:.60}",
         &text[text.len().saturating_sub(60)..]
     );
-    assert!(text.contains("5000 lines total"), "{:.200}", text);
+    assert!(text.contains("5001 lines total"), "{:.200}", text);
 }
 
 #[test]

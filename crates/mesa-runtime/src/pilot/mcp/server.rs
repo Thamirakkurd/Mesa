@@ -306,21 +306,20 @@ impl PilotServer {
                 let package = required_str(args, "package")?;
                 let lines = optional_u32(args, "lines")
                     .map_or(apps::DEFAULT_LOG_LINES, |lines| lines as usize);
-                // Two phases: resolve the package's pids in Rust first
-                // (one, several, or zero when it already crashed), then
-                // build the bounded logcat read for exactly those pids.
-                // Building the pidof command also validates the package
-                // on the crash-only path, which never puts it in a shell.
+                // Resolve the package's pids in Rust first (one, several, or zero when it
+                // already crashed), then build the bounded logcat read for exactly those
+                // pids. Building the pidof command also validates the package.
                 let pidof = apps::pidof_command(&package)?;
-                let command = if optional_bool(args, "crash_only").unwrap_or(false) {
-                    apps::crash_only_command(lines)
+                let pid_output = self.service.run(call, &pidof).await?;
+                let pids = apps::parse_pids(&pid_output.stdout_text());
+                let log = if optional_bool(args, "crash_only").unwrap_or(false) {
+                    None
                 } else {
-                    let pid_output = self.service.run(call, &pidof).await?;
-                    let pids = apps::parse_pids(&pid_output.stdout_text());
-                    apps::watch_logs_command(&package, &pids, lines)
+                    let command = apps::watch_logs_command(&package, &pids, lines);
+                    Some(self.service.run(call, &command).await?)
                 };
-                let output = self.service.run(call, &command).await?;
-                apps::log_output(&output)
+                let crashes = self.service.run(call, apps::CRASHES_COMMAND).await?;
+                apps::log_report(log.as_ref(), &crashes, &package, &pids, lines)
             }
             other => return Err(format!("unknown app tool: {other}")),
         };
@@ -1013,7 +1012,7 @@ impl PilotServer {
         let total = parsed.len();
         let measured = optional_str(args, "smoothness");
         let counted = match &measured {
-            Some(package) => self.count_pictures(package, call).await?,
+            Some(package) => self.begin_to_count(package, call).await?,
             None => String::new(),
         };
         let _guard = self.service.begin_capture_for(call).await?;
@@ -1093,7 +1092,7 @@ impl PilotServer {
         let package = required_str(args, "package")?;
         let seconds = optional_u32(args, "seconds").unwrap_or(smooth::SECONDS);
         let seconds = seconds.clamp(2, smooth::MOST_SECONDS);
-        let before = self.count_pictures(&package, call).await?;
+        let before = self.begin_to_count(&package, call).await?;
         tokio::select! {
             biased;
             () = call.token.cancelled() => return Err(rish::CANCELLED.to_owned()),
@@ -1101,6 +1100,16 @@ impl PilotServer {
         }
         let after = self.count_pictures(&package, call).await?;
         smooth::report(&before, &after, &package).map(ToolOutcome::text)
+    }
+
+    /// The numbers before a measurement, where this app has a place among them.
+    async fn begin_to_count(&self, package: &str, call: &PilotCall) -> Result<String, String> {
+        let counted = self.count_pictures(package, call).await?;
+        if !smooth::is_counted(&counted, package) {
+            self.service.run(call, smooth::BEGIN_AGAIN).await?;
+            return Ok(String::new());
+        }
+        Ok(counted)
     }
 
     /// What Android has counted for all apps until now.

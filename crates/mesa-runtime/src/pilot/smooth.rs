@@ -1,6 +1,6 @@
 //! How smoothly an app moves. Android counts the time between two pictures of every app for
-//! itself, so Mesa reads its numbers twice and takes the difference. They are never cleared:
-//! Android needs them, too.
+//! itself, so Mesa reads its numbers twice and takes the difference. They are left as they are
+//! while the app is among them: Android needs them, too.
 
 use std::collections::BTreeMap;
 
@@ -10,6 +10,9 @@ pub const MOST_SECONDS: u32 = 60;
 /// Read the numbers. Where they are not counted yet, this also begins it.
 pub const COMMAND: &str = "dumpsys SurfaceFlinger --timestats -dump -enable; \
     dumpsys thermalservice | grep -m1 'Thermal Status'";
+/// Begin the numbers again. Android has room for 200 parts of the screen, and each window that
+/// opens is a new one. After some days with the phone on, no new app is counted any more.
+pub const BEGIN_AGAIN: &str = "dumpsys SurfaceFlinger --timestats -clear -enable";
 /// From this many milliseconds on, somebody sees that a picture came late.
 const LATE: u32 = 34;
 /// This long, the picture stands still.
@@ -79,6 +82,11 @@ fn layers(dump: &str, package: &str) -> BTreeMap<String, Layer> {
     found
 }
 
+/// Whether Android has numbers of this app.
+pub fn is_counted(dump: &str, package: &str) -> bool {
+    !layers(dump, package).is_empty()
+}
+
 /// Whether "SurfaceView[com.example.game/com.example.game.Main]#12" is of this app.
 fn belongs(layer: &str, package: &str) -> bool {
     let is_part = |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '_';
@@ -131,6 +139,14 @@ pub fn report(before: &str, after: &str, package: &str) -> Result<String, String
         .max_by_key(|layer| count(&layer.times))
         .filter(|layer| count(&layer.times) > 1);
     let Some(layer) = moved else {
+        if !is_counted(after, package) {
+            let others = after.matches("layerName = ").count();
+            return Err(format!(
+                "Android has counted no picture of {package} (but {others} other parts of the \
+                 screen). Open it, bring it to the front, and measure while something moves. If \
+                 it did move, this phone does not count it: judge by what you see."
+            ));
+        }
         return Err(format!(
             "{package} drew nothing in this time. Open it, bring it to the front, and measure \
              while something moves."
@@ -254,7 +270,12 @@ mod tests {
         assert!(report(&same, &same, GAME)
             .unwrap_err()
             .contains("drew nothing"));
-        assert!(report("", &game("16ms=9"), "com.example").is_err());
+        let other = report("", &game("16ms=9"), "com.example").unwrap_err();
+        assert!(
+            other.contains("no picture of com.example (but 2 other"),
+            "{other}"
+        );
+        assert!(is_counted(&same, GAME) && !is_counted(&same, "com.example"));
         assert!(belongs("com.example.akre/com.example.akre.Main#3", GAME));
         assert!(!belongs("com.example.akre2/.Main#3", GAME));
     }

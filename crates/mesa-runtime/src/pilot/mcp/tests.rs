@@ -960,7 +960,7 @@ async fn uninstall_app_refuses_protected_and_runs_pm_uninstall() {
 
 #[tokio::test]
 async fn it_tells_how_smoothly_an_app_moves_while_it_is_played() {
-    let (_dir, _service, server, _runner) = server();
+    let (_dir, _service, server, runner) = server();
     let play = json!({"actions": [{"wait": 1}], "smoothness": "com.example.app"});
     let played = call_tool(&server, "run_actions", play).await;
     let text = played["result"]["content"][0]["text"]
@@ -974,6 +974,21 @@ async fn it_tells_how_smoothly_an_app_moves_while_it_is_played() {
     let bad = json!({"package": "x; reboot"});
     let refused = call_tool(&server, "measure_smoothness", bad).await;
     assert_eq!(refused["result"]["isError"], true, "{refused}");
+    // Android's list is only emptied for an app that is not in it.
+    let began = || {
+        runner
+            .calls()
+            .iter()
+            .any(|call| call == smooth::BEGIN_AGAIN)
+    };
+    assert!(!began());
+    let play = json!({"actions": [{"wait": 1}], "smoothness": "com.example.new"});
+    let played = call_tool(&server, "run_actions", play).await;
+    let text = played["result"]["content"][0]["text"]
+        .as_str()
+        .expect("text");
+    assert!(text.contains("no picture of com.example.new"), "{text}");
+    assert!(began());
 }
 
 #[tokio::test]
