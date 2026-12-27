@@ -18,10 +18,17 @@ pub const REDDIT_FREE_TOOLS: &[&str] = &[
     "reddit_search",
     "reddit_subreddit",
     "reddit_post",
+    "reddit_video_transcript",
     "reddit_user",
 ];
 
-pub const X_FREE_TOOLS: &[&str] = &["x_account", "x_search", "x_thread", "x_profile"];
+pub const X_FREE_TOOLS: &[&str] = &[
+    "x_account",
+    "x_search",
+    "x_thread",
+    "x_video_transcript",
+    "x_profile",
+];
 
 pub const YOUTUBE_FREE_TOOLS: &[&str] = &[
     "youtube_account",
@@ -188,14 +195,310 @@ async fn call_tool(
         return Ok(serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string()));
     }
     validate_required_arg(name, &args)?;
-    service.call_rpc(site, name, args).await
+    if name == "x_video_transcript" {
+        return fetch_x_video_transcript(&args, service).await;
+    }
+    if name == "reddit_video_transcript" {
+        return fetch_reddit_video_transcript(&args, service).await;
+    }
+    let include_media = args
+        .get("include_media")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let raw = service.call_rpc(site, name, args).await?;
+    match site {
+        WebMcpSite::X => {
+            Ok(enrich_x_output(&raw, name == "x_thread", include_media, service).await)
+        }
+        WebMcpSite::Reddit => {
+            Ok(enrich_reddit_output(&raw, name == "reddit_post", include_media, service).await)
+        }
+        WebMcpSite::Youtube => Ok(raw),
+    }
+}
+
+async fn fetch_x_video_transcript(args: &Value, service: &WebMcpService) -> Result<String, String> {
+    let url_or_id = args
+        .get("url_or_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let offset = args
+        .get("offset_chars")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let max_chars = args
+        .get("max_chars")
+        .and_then(Value::as_u64)
+        .unwrap_or(24_000) as usize;
+    let raw = service
+        .call_rpc(
+            WebMcpSite::X,
+            "x_thread",
+            json!({ "url_or_id": url_or_id, "limit": 1 }),
+        )
+        .await?;
+    let parsed: Value = serde_json::from_str(&raw)
+        .map_err(|_| "Could not parse X thread payload for video transcript".to_owned())?;
+    let focal = parsed
+        .get("posts")
+        .and_then(|p| p.get(0))
+        .ok_or_else(|| "Could not find X post for transcript".to_owned())?;
+    let (mp4, hls, duration) = extract_x_video_fields(focal)
+        .ok_or_else(|| "This X post does not contain a video.".to_owned())?;
+    let outcome = service.transcribe_video(&mp4, &hls).await?;
+    let page = super::transcript::paginate_transcript(&outcome.text, offset, max_chars);
+    let payload = json!({
+        "url": focal.get("url").and_then(Value::as_str).unwrap_or(url_or_id),
+        "author_name": focal.get("author_name").and_then(Value::as_str).unwrap_or(""),
+        "handle": focal.get("handle").and_then(Value::as_str).unwrap_or(""),
+        "text": focal.get("text").and_then(Value::as_str).unwrap_or(""),
+        "video_duration_sec": duration,
+        "source": outcome.source,
+        "total_chars": page.total_chars,
+        "offset_chars": page.offset_chars,
+        "returned_chars": page.returned_chars,
+        "next_offset_chars": page.next_offset_chars,
+        "has_more": page.has_more,
+        "transcript": page.transcript,
+    });
+    Ok(serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string()))
+}
+
+async fn fetch_reddit_video_transcript(
+    args: &Value,
+    service: &WebMcpService,
+) -> Result<String, String> {
+    let url_or_id = args
+        .get("url_or_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let offset = args
+        .get("offset_chars")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let max_chars = args
+        .get("max_chars")
+        .and_then(Value::as_u64)
+        .unwrap_or(24_000) as usize;
+    let raw = service
+        .call_rpc(
+            WebMcpSite::Reddit,
+            "reddit_post",
+            json!({ "url_or_id": url_or_id, "comment_limit": 1 }),
+        )
+        .await?;
+    let parsed: Value = serde_json::from_str(&raw)
+        .map_err(|_| "Could not parse Reddit post payload for video transcript".to_owned())?;
+    let post = parsed
+        .get("post")
+        .ok_or_else(|| "Could not find Reddit post for transcript".to_owned())?;
+    let (mp4, hls, duration) = extract_reddit_video_fields(post)
+        .ok_or_else(|| "This Reddit post does not contain a video.".to_owned())?;
+    let outcome = service.transcribe_video(&mp4, &hls).await?;
+    let page = super::transcript::paginate_transcript(&outcome.text, offset, max_chars);
+    let payload = json!({
+        "id": post.get("id").and_then(Value::as_str).unwrap_or(""),
+        "subreddit": post.get("subreddit").and_then(Value::as_str).unwrap_or(""),
+        "title": post.get("title").and_then(Value::as_str).unwrap_or(""),
+        "author": post.get("author").and_then(Value::as_str).unwrap_or(""),
+        "permalink": post.get("permalink").and_then(Value::as_str).unwrap_or(""),
+        "video_duration_sec": duration,
+        "source": outcome.source,
+        "total_chars": page.total_chars,
+        "offset_chars": page.offset_chars,
+        "returned_chars": page.returned_chars,
+        "next_offset_chars": page.next_offset_chars,
+        "has_more": page.has_more,
+        "transcript": page.transcript,
+    });
+    Ok(serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string()))
+}
+
+async fn enrich_x_output(
+    raw: &str,
+    transcribe_focal: bool,
+    include_media: bool,
+    service: &WebMcpService,
+) -> String {
+    let Ok(mut val) = serde_json::from_str::<Value>(raw) else {
+        return raw.to_owned();
+    };
+    let focal_video = if transcribe_focal {
+        val.get("posts")
+            .and_then(|p| p.get(0))
+            .and_then(extract_x_video_fields)
+    } else {
+        None
+    };
+    let transcript_res = match focal_video {
+        Some((mp4, hls, _)) => Some(service.transcribe_video(&mp4, &hls).await),
+        None => None,
+    };
+    if let Some(posts) = val.get_mut("posts").and_then(Value::as_array_mut) {
+        for (idx, post) in posts.iter_mut().enumerate() {
+            let Some(obj) = post.as_object_mut() else {
+                continue;
+            };
+            let video_info = extract_x_video_fields(&Value::Object(obj.clone()));
+            if let Some((_, _, dur)) = video_info {
+                obj.insert("has_video".to_owned(), Value::Bool(true));
+                if dur > 0 {
+                    obj.insert("video_duration_sec".to_owned(), json!(dur));
+                }
+            }
+            if let Some(imgs) = obj.get("images").and_then(Value::as_array) {
+                if !imgs.is_empty() {
+                    obj.insert("image_count".to_owned(), json!(imgs.len()));
+                }
+            }
+            if idx == 0 {
+                if let Some(res) = &transcript_res {
+                    match res {
+                        Ok(done) => {
+                            let page =
+                                super::transcript::paginate_transcript(&done.text, 0, 12_000);
+                            obj.insert("video_transcript".to_owned(), json!(page.transcript));
+                            obj.insert("video_transcript_source".to_owned(), json!(done.source));
+                            if page.has_more {
+                                obj.insert("video_transcript_has_more".to_owned(), json!(true));
+                            }
+                        }
+                        Err(note) => {
+                            obj.insert("video_transcript_note".to_owned(), json!(note));
+                        }
+                    }
+                }
+            }
+            if !include_media {
+                obj.remove("videos");
+                obj.remove("images");
+            }
+        }
+    }
+    serde_json::to_string_pretty(&val).unwrap_or_else(|_| raw.to_owned())
+}
+
+async fn enrich_reddit_output(
+    raw: &str,
+    transcribe_post: bool,
+    include_media: bool,
+    service: &WebMcpService,
+) -> String {
+    let Ok(mut val) = serde_json::from_str::<Value>(raw) else {
+        return raw.to_owned();
+    };
+    let post_video = if transcribe_post {
+        val.get("post").and_then(extract_reddit_video_fields)
+    } else {
+        None
+    };
+    let transcript_res = match post_video {
+        Some((mp4, hls, _)) => Some(service.transcribe_video(&mp4, &hls).await),
+        None => None,
+    };
+    if let Some(post_obj) = val.get_mut("post").and_then(Value::as_object_mut) {
+        summarize_reddit_media_obj(post_obj, include_media);
+        if let Some(res) = &transcript_res {
+            match res {
+                Ok(done) => {
+                    let page = super::transcript::paginate_transcript(&done.text, 0, 12_000);
+                    post_obj.insert("video_transcript".to_owned(), json!(page.transcript));
+                    post_obj.insert("video_transcript_source".to_owned(), json!(done.source));
+                    if page.has_more {
+                        post_obj.insert("video_transcript_has_more".to_owned(), json!(true));
+                    }
+                }
+                Err(note) => {
+                    post_obj.insert("video_transcript_note".to_owned(), json!(note));
+                }
+            }
+        }
+    }
+    if let Some(items) = val.get_mut("items").and_then(Value::as_array_mut) {
+        for item in items {
+            if let Some(obj) = item.as_object_mut() {
+                summarize_reddit_media_obj(obj, include_media);
+            }
+        }
+    }
+    serde_json::to_string_pretty(&val).unwrap_or_else(|_| raw.to_owned())
+}
+
+fn summarize_reddit_media_obj(obj: &mut serde_json::Map<String, Value>, include_media: bool) {
+    if let Some(video) = obj.get("video") {
+        obj.insert("has_video".to_owned(), Value::Bool(true));
+        if let Some(dur) = video.get("duration_sec").and_then(Value::as_u64) {
+            if dur > 0 {
+                obj.insert("video_duration_sec".to_owned(), json!(dur));
+            }
+        }
+    }
+    if let Some(imgs) = obj.get("images").and_then(Value::as_array) {
+        if !imgs.is_empty() {
+            obj.insert("image_count".to_owned(), json!(imgs.len()));
+        }
+    }
+    if !include_media {
+        obj.remove("video");
+        obj.remove("images");
+    }
+}
+
+fn extract_x_video_fields(post: &Value) -> Option<(String, String, u64)> {
+    let first = post.get("videos")?.as_array()?.first()?;
+    let mp4 = first
+        .get("mp4_url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let hls = first
+        .get("hls_url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let dur = first
+        .get("duration_sec")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if mp4.is_empty() && hls.is_empty() {
+        None
+    } else {
+        Some((mp4, hls, dur))
+    }
+}
+
+fn extract_reddit_video_fields(post: &Value) -> Option<(String, String, u64)> {
+    let video = post.get("video")?;
+    let mp4 = video
+        .get("mp4_url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let hls = video
+        .get("hls_url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let dur = video
+        .get("duration_sec")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if mp4.is_empty() && hls.is_empty() {
+        None
+    } else {
+        Some((mp4, hls, dur))
+    }
 }
 
 fn validate_required_arg(name: &str, args: &Value) -> Result<(), String> {
     let required = match name {
         "reddit_search" | "x_search" | "youtube_search" => Some("query"),
         "reddit_subreddit" => Some("subreddit"),
-        "reddit_post" | "x_thread" => Some("url_or_id"),
+        "reddit_post" | "reddit_video_transcript" | "x_thread" | "x_video_transcript" => {
+            Some("url_or_id")
+        }
         "youtube_video" | "youtube_transcript" | "youtube_comments" => Some("url_or_id"),
         "reddit_user" | "x_profile" => Some("username"),
         _ => None,
@@ -262,13 +565,28 @@ fn reddit_tools() -> Value {
         },
         {
             "name": "reddit_post",
-            "description": "Read a Reddit post body and its comment tree from a post URL, permalink or id.",
+            "description": "Read a Reddit post body, comment tree, and automatic video transcript (when the post has a video) from a URL, permalink or id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "url_or_id": { "type": "string", "description": "Reddit post URL, permalink or base36 post id." },
                     "sort": { "type": "string", "enum": ["best", "top", "new", "controversial", "qa"] },
-                    "comment_limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+                    "comment_limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+                    "include_media": { "type": "boolean", "description": "Include raw image/video stream URLs (default false; video transcript is returned by default)." }
+                },
+                "required": ["url_or_id"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "reddit_video_transcript",
+            "description": "Transcribe a Reddit video post into text (captions first, then local Whisper or audio STT) with pagination and no saved media files.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url_or_id": { "type": "string", "description": "Reddit post URL, permalink or base36 post id." },
+                    "offset_chars": { "type": "integer", "minimum": 0 },
+                    "max_chars": { "type": "integer", "minimum": 1000, "maximum": 60000 }
                 },
                 "required": ["url_or_id"],
                 "additionalProperties": false
@@ -314,12 +632,27 @@ fn x_tools() -> Value {
         },
         {
             "name": "x_thread",
-            "description": "Read an X post, thread and replies from a status URL or numeric status id.",
+            "description": "Read an X post, thread, replies, and automatic video transcript (when the focal post has a video) from a status URL or numeric status id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "url_or_id": { "type": "string", "description": "Full x.com/twitter.com status URL or numeric status id." },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 40 }
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 40 },
+                    "include_media": { "type": "boolean", "description": "Include raw image/video stream URLs (default false; video transcript is returned by default)." }
+                },
+                "required": ["url_or_id"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "x_video_transcript",
+            "description": "Transcribe an X (Twitter) video post into text (captions first, then local Whisper or audio STT) with pagination and no saved media files.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url_or_id": { "type": "string", "description": "Full x.com/twitter.com status URL or numeric status id." },
+                    "offset_chars": { "type": "integer", "minimum": 0 },
+                    "max_chars": { "type": "integer", "minimum": 1000, "maximum": 60000 }
                 },
                 "required": ["url_or_id"],
                 "additionalProperties": false
@@ -428,13 +761,13 @@ mod tests {
             ask(list, WebMcpSite::Reddit, &svc).await["result"]["tools"]
                 .as_array()
                 .map(Vec::len),
-            Some(5)
+            Some(6)
         );
         assert_eq!(
             ask(list, WebMcpSite::X, &svc).await["result"]["tools"]
                 .as_array()
                 .map(Vec::len),
-            Some(4)
+            Some(5)
         );
         assert_eq!(
             ask(list, WebMcpSite::Youtube, &svc).await["result"]["tools"]

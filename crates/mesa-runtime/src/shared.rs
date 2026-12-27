@@ -84,7 +84,9 @@ impl Shared {
     ) -> Self {
         let (desk, desk_asks) = DeskPort::new();
         let (needs, needed) = tokio::sync::mpsc::unbounded_channel();
+        let whisper_server = Arc::new(crate::voice_server::WhisperServerService::new());
         let web_mcp = Arc::new(crate::web_mcp::WebMcpService::new(Arc::clone(&transport)));
+        web_mcp.set_transcript_runtime(data_dir.clone(), Arc::clone(&whisper_server));
         let kling = Arc::new(crate::kling::KlingService::new(data_dir.join("workspace")));
         Self {
             epoch: AtomicU64::new(0),
@@ -107,7 +109,7 @@ impl Shared {
             needs,
             needed: Mutex::new(Some(needed)),
             local_llm: Arc::new(crate::local_llm::LocalLlmService::new()),
-            whisper_server: Arc::new(crate::voice_server::WhisperServerService::new()),
+            whisper_server,
             assistant_run_id: AtomicU64::new(0),
             dictation_id: AtomicU64::new(0),
             transport,
@@ -231,6 +233,7 @@ impl Shared {
     /// Install (or replace) the shell launcher used by Spike 2 sessions.
     pub fn set_launcher(&self, launcher: ShellLauncher) {
         self.pilot.set_guest_launcher(launcher.clone());
+        self.web_mcp.set_launcher(launcher.clone());
         *self.launcher.lock().unwrap_or_else(PoisonError::into_inner) = Some(launcher);
     }
 
@@ -259,6 +262,7 @@ impl Shared {
                     log::info!("activating Ubuntu guest at {}", ubuntu.display());
                     *rootfs = ubuntu;
                     self.pilot.set_guest_launcher(launcher.clone());
+                    self.web_mcp.set_launcher(launcher.clone());
                     true
                 }
                 ShellLauncher::Direct { .. } => false,
@@ -434,6 +438,9 @@ impl Shared {
         }
         if id == crate::kling::oauth::OAUTH_VAULT_SLOT {
             self.kling.load_tokens_json(&value);
+        }
+        if id == "gemini" || id == "openai" {
+            self.web_mcp.set_api_key(id, &value);
         }
     }
 

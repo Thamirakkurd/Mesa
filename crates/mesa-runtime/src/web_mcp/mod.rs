@@ -6,6 +6,7 @@
 //! calls travel as correlated non-secret JSON RPCs.
 
 pub mod mcp;
+pub mod transcript;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -127,6 +128,7 @@ pub struct WebMcpService {
     statuses: Mutex<HashMap<String, WebAccountStatus>>,
     pending: Mutex<HashMap<String, oneshot::Sender<Result<String, String>>>>,
     gates: HashMap<WebMcpSite, Arc<AsyncMutex<SiteGate>>>,
+    transcript: transcript::TranscriptRuntime,
     next_req: AtomicU64,
 }
 
@@ -144,8 +146,37 @@ impl WebMcpService {
             statuses: Mutex::new(statuses),
             pending: Mutex::new(HashMap::new()),
             gates,
+            transcript: transcript::TranscriptRuntime::default(),
             next_req: AtomicU64::new(1),
         }
+    }
+
+    /// Attach daemon `data_dir` and managed `WhisperServerService` for video transcripts.
+    pub fn set_transcript_runtime(
+        &self,
+        data_dir: std::path::PathBuf,
+        whisper_server: Arc<crate::voice_server::WhisperServerService>,
+    ) {
+        self.transcript.set_runtime(data_dir, whisper_server);
+    }
+
+    /// Mirror the active vroot shell launcher for guest audio extraction and Whisper.
+    pub fn set_launcher(&self, launcher: crate::shell::ShellLauncher) {
+        self.transcript.set_launcher(launcher);
+    }
+
+    /// Mirror Gemini or OpenAI keys for optional cloud audio transcription fallback.
+    pub fn set_api_key(&self, provider_id: &str, value: &str) {
+        self.transcript.set_api_key(provider_id, value);
+    }
+
+    /// Transcribe an X or Reddit video via captions, local Whisper, or cloud audio fallback.
+    pub async fn transcribe_video(
+        &self,
+        mp4_url: &str,
+        hls_url: &str,
+    ) -> Result<transcript::TranscriptOutcome, String> {
+        self.transcript.transcribe_video(mp4_url, hls_url).await
     }
 
     /// Current non-secret status for one site.
