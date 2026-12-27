@@ -19,9 +19,8 @@ use base64::Engine as _;
 use mesa_core::now_ms;
 use reqwest::{Client, Url};
 use serde_json::{json, Value};
-use tokio::process::Command;
 
-use crate::shell::{build_exec_plan, LaunchOptions, ShellLauncher};
+use crate::shell::{build_exec_plan, GuestExec, LaunchOptions, ShellLauncher};
 use crate::util::shell::shell_quote;
 use crate::voice_server::WhisperServerService;
 
@@ -358,22 +357,23 @@ async fn extract_audio_bytes(
         shell_quote(&guest_out),
     );
     let options = LaunchOptions {
+        cols: 80,
+        rows: 24,
         workspace: Some(workspace),
-        cwd: Some("/workspace".to_owned()),
-        command: Some(script),
-        ..LaunchOptions::default()
+        guest_cwd: Some("/workspace".to_owned()),
+        exec: Some(GuestExec {
+            script,
+            args: Vec::new(),
+        }),
+        extra_env: Vec::new(),
     };
     let plan = build_exec_plan(launcher, &options)
         .map_err(|err| format!("could not launch guest ffmpeg: {err}"))?;
-    let mut cmd = Command::new(&plan.program);
-    cmd.args(&plan.args)
-        .stdin(Stdio::null())
+    let mut cmd = plan.into_tokio_command(&[]);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    for (k, v) in &plan.env {
-        cmd.env(k, v);
-    }
     let output = tokio::time::timeout(FFMPEG_TIMEOUT, cmd.output())
         .await
         .map_err(|_| "Video audio extraction timed out".to_owned())?
