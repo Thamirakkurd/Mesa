@@ -1572,7 +1572,9 @@ mod tests {
         assert_eq!(res["waited"], true);
         assert_eq!(res["timed_out"], true);
         assert_eq!(res["still_running"], json!(["ag_1"]));
-        assert!(res["hint"].as_str().is_some_and(|h| h.contains("check_agents")));
+        assert!(res["hint"]
+            .as_str()
+            .is_some_and(|h| h.contains("check_agents")));
         assert_eq!(res["agents"][0]["status"], "running");
 
         // Follow-up non-blocking check returns immediately.

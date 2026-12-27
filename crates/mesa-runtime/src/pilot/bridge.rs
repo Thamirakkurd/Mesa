@@ -1018,7 +1018,9 @@ mod tests {
             .expect("read");
         let resp11: serde_json::Value = serde_json::from_str(&line).expect("json 11");
         assert_eq!(resp11["id"], 11);
-        let text11 = resp11["result"]["content"][0]["text"].as_str().expect("text");
+        let text11 = resp11["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
         assert!(text11.contains("\"running\""), "{text11}");
 
         // 3. Cancel id 10 via MCP notifications/cancelled, then finish ag_1 and verify id 12 completes cleanly.
@@ -1047,7 +1049,9 @@ mod tests {
         let resp12: serde_json::Value = serde_json::from_str(&line).expect("json 12");
         // Cancelled id 10 must not emit a stale response ahead of id 12.
         assert_eq!(resp12["id"], 12);
-        let text12 = resp12["result"]["content"][0]["text"].as_str().expect("text");
+        let text12 = resp12["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
         assert!(text12.contains("Final answer from Codex"), "{text12}");
     }
 }
