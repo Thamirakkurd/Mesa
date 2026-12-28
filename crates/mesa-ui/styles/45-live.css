@@ -397,6 +397,16 @@
   animation: fade 0.22s ease-out;
 }
 
+/* It covers everything: the page behind is not drawn, and its videos stand still. A pull that
+   lets it shine through again takes `data-covers` away. */
+.app:has(> .picture-view[data-covers]) > .stage {
+  content-visibility: hidden;
+}
+
+.app:has(> .picture-view[data-covers]) > :is(.topbar, .dock) {
+  visibility: hidden;
+}
+
 .picture {
   max-width: 100%;
   max-height: 100%;
@@ -434,6 +444,14 @@
 /* ---- a 3D model, large ---- */
 .model-view .picture-btn {
   color: var(--on);
+}
+
+/* No glass above a picture that is another one on each frame: blurring it every time cost more
+   than drawing the model. */
+.model-view :is(.model-dock, .picture-btn) {
+  background: var(--solid);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 .model-stage,

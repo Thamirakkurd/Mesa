@@ -5,22 +5,24 @@
 //! tail and open fence are re-rendered each tick without touching settled
 //! HTML, which keeps the 30 Hz coalescing loop cheap.
 
+use std::rc::Rc;
+
 use dioxus::prelude::*;
 use mesa_proto::{
     auth_required_harness, live_title, own_words, AttachmentSummary, ClientBody, HarnessId,
-    HarnessOp, MessageRole, MessageStatus, ToolCallDelta, TurnCheckpointSummary,
+    HarnessOp, MessageRole, MessageStatus, OwnTask, ToolCallDelta, TurnCheckpointSummary,
     AUTH_REQUIRED_PREFIX,
 };
 
 use crate::bridge;
 use crate::chat::{Block, TailView};
-use crate::model::{ActiveStreamState, AppModel, MessageView};
+use crate::model::{usage_footer_text, ActiveStreamState, AppModel, MessageView};
 use crate::ui::chat::copy::{CopyButton, CopySource};
 use crate::ui::chat::picture_view::{is_picture, open_picture};
 use crate::ui::chat::step_facts::Step;
 use crate::ui::chat::steps::{live_activity, step_summary, StepLine};
 use crate::ui::kit::icons::{Icon, IconName};
-use crate::ui::own_tasks::{OwnCards, OwnMark};
+use crate::ui::own_tasks::{OwnCard, OwnMark};
 use crate::ui::shell::nav::{Nav, SettingsPage};
 use crate::ui::shell::overlay::Overlay;
 
@@ -45,6 +47,70 @@ struct PillData {
     revert_id: String,
 }
 
+/// What the app knows of a message beside its text. The whole chat asks for it at once: a look
+/// of each row into the app, for every typed letter, took longer than the letter itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Extras {
+    /// What an answer has used is shown below it.
+    usage: bool,
+    /// The same with the plan as it is now. That stands below the newest answer only.
+    with_plan: Option<String>,
+    files: Option<Rc<Vec<AttachmentSummary>>>,
+    /// What an answer has set up.
+    own: Vec<OwnTask>,
+}
+
+impl Extras {
+    pub fn of(app: &AppModel, view: &MessageView) -> Self {
+        let own = app.own_tasks.rows.iter();
+        Self {
+            usage: app.usage_footer_enabled && view.msg.role != MessageRole::User,
+            with_plan: None,
+            files: app.sent_files.get(&view.msg.id).cloned(),
+            own: own
+                .filter(|row| row.message_id == view.msg.id)
+                .cloned()
+                .collect(),
+        }
+    }
+
+    pub fn add_plan(&mut self, app: &AppModel, view: &MessageView, now: u64) {
+        let cli = HarnessId::parse(&app.selection.provider_id);
+        let cli = cli.and_then(|id| app.harnesses.get(&id));
+        let limits = cli.map(|cli| cli.plan.of_model(&app.selection.model_id));
+        self.with_plan = self
+            .usage
+            .then(|| usage_footer_text(&view.msg, &limits.unwrap_or_default(), now))
+            .flatten();
+    }
+
+    /// What an answer has used, and how long its first word took.
+    fn footer(&self, stream: Signal<ActiveStreamState>, view: &MessageView) -> Option<String> {
+        let used = match &self.with_plan {
+            Some(used) => used.clone(),
+            None if self.usage => usage_footer_text(&view.msg, &[], 0)?,
+            None => return None,
+        };
+        let waited = stream.peek().first_words.get(&view.msg.id).copied();
+        Some(match waited {
+            Some(ms) => format!("First word after {:.1} s · {used}", f64::from(ms) / 1000.0),
+            None => used,
+        })
+    }
+
+    /// The files that went with a message. Of messages from older versions only the names are left.
+    fn files(&self, view: &MessageView) -> Rc<Vec<AttachmentSummary>> {
+        self.files.clone().unwrap_or_else(|| {
+            let names = view.msg.attachment_names.iter();
+            let named = names.map(|name| AttachmentSummary {
+                name: name.clone(),
+                ..AttachmentSummary::default()
+            });
+            Rc::new(named.collect())
+        })
+    }
+}
+
 /// A single message row, keyed by its persisted id so a turn keeps its
 /// identity across snapshots, deltas and renderer reattach. The DOM id
 /// (`msg-<id>`) is the search-jump scroll target.
@@ -55,9 +121,10 @@ const SENT_JUST_NOW_MS: f64 = 2500.0;
 pub fn MessageRow(
     mut app: Signal<AppModel>,
     stream: Signal<ActiveStreamState>,
-    view: MessageView,
+    view: Rc<MessageView>,
     mut overlay: Signal<Overlay>,
     checkpoint: Option<TurnCheckpointSummary>,
+    extras: Extras,
     is_last: bool,
 ) -> Element {
     let view = live_view(view, stream);
@@ -82,25 +149,6 @@ pub fn MessageRow(
             diff_id: row.message_id.clone(),
             revert_id: row.message_id,
         });
-    let footer = if app.read().usage_footer_enabled && !is_user {
-        let app = app.read();
-        // The plan is as it is now, so it stands below the newest answer only.
-        let cli = HarnessId::parse(&app.selection.provider_id).filter(|_| is_last);
-        let cli = cli.and_then(|id| app.harnesses.get(&id));
-        let limits = cli.map(|cli| cli.plan.of_model(&app.selection.model_id));
-        let limits = limits.unwrap_or_default();
-        let used = crate::model::usage_footer_text(&view.msg, &limits, js_sys::Date::now() as u64);
-        let waited = stream.peek().first_words.get(&view.msg.id).copied();
-        match (used, waited) {
-            (Some(used), Some(ms)) => Some(format!(
-                "First word after {:.1} s · {used}",
-                f64::from(ms) / 1000.0
-            )),
-            (used, _) => used,
-        }
-    } else {
-        None
-    };
     let dom_id = format!("msg-{key}");
     rsx! {
         div { key: "{key}", id: "{dom_id}", class: "{class}",
@@ -111,12 +159,21 @@ pub fn MessageRow(
                     app,
                     stream,
                     overlay,
-                    files: sent_files(&app.read(), &view),
+                    files: extras.files(&view),
                     view: view.clone(),
                 }
             } else {
-                AssistantBody { app, stream, overlay, view: view.clone(), is_last, footer }
-                OwnCards { app, message_id: key.clone() }
+                AssistantBody {
+                    app,
+                    stream,
+                    overlay,
+                    view: view.clone(),
+                    is_last,
+                    footer: extras.footer(stream, &view),
+                }
+                for row in extras.own {
+                    OwnCard { key: "{row.id}", app, row }
+                }
             }
             if let Some(pill) = pill {
                 CheckpointPill { app, overlay, pill }
@@ -158,8 +215,8 @@ fn UserBubble(
     app: Signal<AppModel>,
     stream: Signal<ActiveStreamState>,
     overlay: Signal<Overlay>,
-    view: MessageView,
-    files: Vec<AttachmentSummary>,
+    view: Rc<MessageView>,
+    files: Rc<Vec<AttachmentSummary>>,
 ) -> Element {
     let nav = use_context::<Nav>();
     let count = files.len().min(4);
@@ -176,7 +233,7 @@ fn UserBubble(
         div { class: "msg-user",
             if !files.is_empty() {
                 div { class: "msg-attachments n{count}",
-                    for file in files {
+                    for file in files.iter().cloned() {
                         if file.thumbnail.is_empty() {
                             div { class: "sent-file",
                                 Icon { name: IconName::File, size: 18 }
@@ -257,26 +314,17 @@ fn UserBubble(
     }
 }
 
-/// The files that went with a message. Of messages from older versions only the names are left.
-fn sent_files(app: &AppModel, view: &MessageView) -> Vec<AttachmentSummary> {
-    if let Some(files) = app.sent_files.get(&view.msg.id) {
-        return files.clone();
-    }
-    let names = view.msg.attachment_names.iter();
-    let named = names.map(|name| AttachmentSummary {
-        name: name.clone(),
-        ..AttachmentSummary::default()
-    });
-    named.collect()
-}
-
 /// A streaming row renders its live tail from the stream signal; this
 /// conditional read is the only subscription, so settled rows never
 /// re-render per delta. The entry is seeded from the static view on its
 /// first delta, so the prefix is never doubled or lost.
-pub(crate) fn live_view(mut view: MessageView, stream: Signal<ActiveStreamState>) -> MessageView {
+pub(crate) fn live_view(
+    mut view: Rc<MessageView>,
+    stream: Signal<ActiveStreamState>,
+) -> Rc<MessageView> {
     if view.msg.status == MessageStatus::Streaming {
         if let Some(entry) = stream.read().by_id.get(&view.msg.id) {
+            let view = Rc::make_mut(&mut view);
             view.msg.content.clone_from(&entry.content);
             view.msg.thinking.clone_from(&entry.thinking);
             view.msg.tool_trace.clone_from(&entry.tool_trace);
@@ -525,7 +573,7 @@ fn AssistantBody(
     app: Signal<AppModel>,
     stream: Signal<ActiveStreamState>,
     overlay: Signal<Overlay>,
-    view: MessageView,
+    view: Rc<MessageView>,
     is_last: bool,
     footer: Option<String>,
 ) -> Element {
@@ -631,7 +679,7 @@ fn local_failure(text: &str) -> Option<&'static str> {
 
 /// Continue pill, stopped note and the error card under a reply.
 #[component]
-fn ReplyNotes(app: Signal<AppModel>, view: MessageView, is_last: bool) -> Element {
+fn ReplyNotes(app: Signal<AppModel>, view: Rc<MessageView>, is_last: bool) -> Element {
     let nav = use_context::<Nav>();
     let msg = &view.msg;
     let stopped = msg.status == MessageStatus::Cancelled;

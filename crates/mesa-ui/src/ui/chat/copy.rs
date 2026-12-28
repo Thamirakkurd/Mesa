@@ -184,7 +184,7 @@ mod tests {
 
     fn model(views: Vec<MessageView>) -> AppModel {
         AppModel {
-            messages: views,
+            messages: views.into_iter().map(Into::into).collect(),
             ..AppModel::default()
         }
     }

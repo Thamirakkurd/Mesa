@@ -3,9 +3,10 @@
 //! The bridge owns the `MessagePort` and the terminal; this module only exchanges binary
 //! frames.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::task::{Poll, Waker};
 
 use js_sys::{Promise, Uint8Array};
 use mesa_proto::{
@@ -128,6 +129,8 @@ extern "C" {
 thread_local! {
     /// What was sent before the daemon answered for the first time.
     static EARLY: RefCell<Vec<ClientBody>> = const { RefCell::new(Vec::new()) };
+    /// Who waits for the next frame of the daemon.
+    static WAITING: Cell<Option<Waker>> = const { Cell::new(None) };
 }
 
 /// FIFO of decoded control-plane frames received from the daemon.
@@ -159,6 +162,9 @@ pub fn install_inbox(inbox: Inbox) {
             return;
         }
         inbox.borrow_mut().push_back(frame);
+        if let Some(waiting) = WAITING.take() {
+            waiting.wake();
+        }
     }) as Box<dyn FnMut(Uint8Array)>);
     on_control(&callback);
     callback.forget();
@@ -446,6 +452,20 @@ pub fn set_blur(on: bool) {
 /// the JS bridge and applied before first paint on the next launch.
 pub fn set_motion(reduced: bool) {
     js_set_motion(if reduced { "reduced" } else { "full" });
+}
+
+/// Resolve once the daemon has sent something. Until then the page rests: asking on each
+/// frame whether there is something kept the phone awake, and warm, for nothing.
+pub async fn arrival(inbox: &Inbox) {
+    std::future::poll_fn(|context| {
+        if inbox.borrow().is_empty() {
+            WAITING.set(Some(context.waker().clone()));
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    })
+    .await;
 }
 
 /// Resolve on the next animation frame (250 ms fallback when hidden).

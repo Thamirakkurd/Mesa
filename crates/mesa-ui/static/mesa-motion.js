@@ -32,7 +32,10 @@
     copy.querySelectorAll('[id]').forEach(function (child) { child.removeAttribute('id'); });
     copy.style.pointerEvents = 'none';
     var original = node.querySelectorAll(scrollers);
-    // Beside the page, where the same colours apply.
+    // Beside the page, where the same colours apply. Only the app knows of the keyboard.
+    var app = document.querySelector('.app');
+    var ime = app && app.style.getPropertyValue('--ime');
+    if (ime && !copy.style.getPropertyValue('--ime')) { copy.style.setProperty('--ime', ime); }
     document.body.appendChild(copy);
     copy.querySelectorAll(scrollers).forEach(function (child, index) {
       var offset = offsets.get(original[index]);
@@ -245,8 +248,11 @@
       getComputedStyle(root).getPropertyValue('--sab')) || 0);
     if (height === known) { return; }
     known = height;
-    root.style.setProperty('--dock', height + 'px');
-    if (window.mesaBridge) { window.mesaBridge.repinChat(); }
+    root.dataset.dock = String(height);
+    if (window.mesaBridge) {
+      window.mesaBridge.tellApp('--dock', height);
+      window.mesaBridge.repinChat();
+    }
   });
   function look() {
     var bar = document.querySelector('.dock-bar');
@@ -388,6 +394,8 @@
   var MOST = 6;
   var CLOSE_PX = 110;
   var TWICE_MS = 280;
+  // The view has faded in by then, and its spring has come to rest.
+  var OPENED_MS = 480;
 
   window.mesaPicture = function (id) {
     var view = document.getElementById(id);
@@ -399,12 +407,46 @@
     var before = null;
     var tapped = 0;
     var moved = false;
+    var gone = 0;
+    var rests = 0;
+    var opened = false;
+    // How large it was when it was painted last.
+    var painted = 1;
+
+    // While it moves, the graphics chip moves a finished picture. Painting a large photo again
+    // for each step of a finger took a quarter of a second. It is painted sharp when it rests.
+    function hot() {
+      window.clearTimeout(rests);
+      if (picture.style.willChange) { return; }
+      picture.style.willChange = 'translate, scale';
+      painted = at.zoom;
+    }
+    function cool() {
+      window.clearTimeout(rests);
+      rests = window.setTimeout(function () {
+        if (!fingers.size) { picture.style.willChange = ''; }
+      }, 420);
+    }
+    // The page behind rests while nobody can see it: see `data-covers` in 45-live.css.
+    function cover() {
+      if (opened && !gone) { view.dataset.covers = '1'; } else { delete view.dataset.covers; }
+    }
+    window.setTimeout(function () { opened = true; cover(); }, OPENED_MS);
 
     function show(springs) {
       picture.style.transition = springs ? 'translate .35s var(--spring), scale .35s var(--spring)' : 'none';
       picture.style.translate = at.x + 'px ' + at.y + 'px';
       picture.style.scale = String(at.zoom);
-      view.style.setProperty('--gone', at.zoom === 1 ? Math.min(1, Math.max(0, at.y) / 400) : 0);
+      // Painted for six times its size, all of it at once would fill the memory.
+      if (!springs && painted > at.zoom * 1.6) {
+        picture.style.willChange = '';
+        window.requestAnimationFrame(function () { if (fingers.size) { hot(); } });
+      }
+      var now = at.zoom === 1 ? Math.min(1, Math.max(0, at.y) / 400) : 0;
+      if (now === gone) { return; }
+      gone = now;
+      view.style.setProperty('--gone', now);
+      cover();
     }
     // The picture never leaves an empty edge when it is larger than the screen.
     function hold() {
@@ -435,6 +477,7 @@
       fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
       if (fingers.size === 1) { moved = false; }
       before = middle();
+      hot();
     });
     view.addEventListener('pointermove', function (event) {
       var finger = fingers.get(event.pointerId);
@@ -465,6 +508,7 @@
       }
       hold();
       show(true);
+      cool();
     }
     view.addEventListener('pointerup', up);
     view.addEventListener('pointercancel', up);

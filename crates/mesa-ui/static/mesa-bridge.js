@@ -762,7 +762,10 @@
 
   function showArrow(el, away) {
     if (!el.parentElement) return;
-    el.parentElement.dataset.scrolledUp = away ? '1' : '0';
+    var now = away ? '1' : '0';
+    // Scrolling asks for this on every frame. Writing the same again would style the chat anew.
+    if (el.parentElement.dataset.scrolledUp === now) return;
+    el.parentElement.dataset.scrolledUp = now;
     var pill = el.parentElement.querySelector
       ? el.parentElement.querySelector('.scroll-pill') : null;
     if (pill) {
@@ -770,6 +773,14 @@
       pill.tabIndex = away ? 0 : -1;
     }
   }
+
+  // A chat behind another tab is not scrolled. It is brought to its end when it is seen again.
+  function isBehind(el) {
+    return !!el.closest('.hidden') || !el.clientHeight;
+  }
+
+  // Where each chat was scrolled to when that was looked at last.
+  var lastTops = {};
 
   function installChatScroll(id) {
     var el = document.getElementById(id);
@@ -780,15 +791,23 @@
       // A freshly mounted scroller is a new session view: start pinned to the
       // bottom with the down-arrow pill hidden, whatever the old one did.
       state.pinned[id] = true;
+      lastTops[id] = el.scrollTop;
       showArrow(el, false);
       el.addEventListener('scroll', function () {
-        state.pinned[id] = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+        if (isBehind(el)) return;
+        var top = el.scrollTop;
+        // An answer can grow by a lot before this is told. Only a way up leaves the end.
+        if (el.scrollHeight - top - el.clientHeight < 48) state.pinned[id] = true;
+        else if (top < lastTops[id]) state.pinned[id] = false;
+        lastTops[id] = top;
         showArrow(el, !state.pinned[id] && !state.gliding);
       });
       ['pointerdown', 'wheel'].forEach(function (kind) {
         el.addEventListener(kind, function () {
           if (!state.gliding) return;
           state.gliding = null;
+          // It stays where the finger stopped it.
+          state.pinned[id] = endOf(el) - el.scrollTop < 48;
           showArrow(el, !state.pinned[id]);
         }, { passive: true });
       });
@@ -810,7 +829,7 @@
         continue;
       }
       var el = document.getElementById(id);
-      if (el) {
+      if (el && !isBehind(el)) {
         var height = el.scrollHeight;
         // Content shrank sharply while unpinned: the session was swapped in
         // place, so re-pin instead of stranding the view mid-history.
@@ -821,6 +840,7 @@
         lastHeights[id] = height;
         if (state.pinned[id] !== false && !state.gliding && !hasTextSelection()) {
           el.scrollTop = height;
+          lastTops[id] = el.scrollTop;
         }
       }
     }
@@ -920,7 +940,7 @@
     for (var i = 0; i < ids.length; i++) {
       if (state.pinned[ids[i]] === false) continue;
       var el = document.getElementById(ids[i]);
-      if (el) el.scrollTop = el.scrollHeight;
+      if (el && !isBehind(el)) el.scrollTop = el.scrollHeight;
     }
   }
 
@@ -1034,10 +1054,10 @@
   function chatSlide() {
     var none = { column: null };
     var el = document.getElementById(CHAT_SCROLLERS[0]);
-    if (!el || state.pinned[el.id] === false || !el.offsetParent) return none;
+    if (!el || state.pinned[el.id] === false || isBehind(el)) return none;
     var column = el.querySelector('.chat-column');
     if (!column || column.querySelector('.empty-state')) return none;
-    var css = getComputedStyle(document.documentElement);
+    var css = getComputedStyle(el);
     var under = (parseFloat(css.getPropertyValue('--sab')) || 0) + DOCK_BELOW_COMPOSER;
     var from = Math.max(0, (parseFloat(css.getPropertyValue('--ime-committed')) || 0) - under);
     var pad = getComputedStyle(el);
@@ -1052,10 +1072,21 @@
     slide = null;
   }
 
+  // Every element inherits what the outermost one says, so a new height there styles a long
+  // chat anew: a letter that begins a new line made the page stand still. These heights are
+  // told to the app, and end at the column of the chat (40-chat.css).
+  function tellApp(name, px) {
+    var app = document.querySelector('.app') || document.documentElement;
+    var value = px + 'px';
+    if (app.style.getPropertyValue(name) !== value) app.style.setProperty(name, value);
+  }
+
   function setInsets(sat, sab, ime, phase) {
     var root = document.documentElement;
-    root.style.setProperty('--sat', sat + 'px');
-    root.style.setProperty('--sab', sab + 'px');
+    [['--sat', sat], ['--sab', sab]].forEach(function (inset) {
+      var value = inset[1] + 'px';
+      if (root.style.getPropertyValue(inset[0]) !== value) root.style.setProperty(inset[0], value);
+    });
     if (phase === 'bars') {
       // System bars changed mid-IME-animation: never touch --ime or
       // data-ime here, or the dock jumps during the animation.
@@ -1068,8 +1099,8 @@
       return;
     }
     state.imeAnimating = false;
-    root.style.setProperty('--ime', ime + 'px');
-    root.style.setProperty('--ime-committed', ime + 'px');
+    tellApp('--ime', ime);
+    tellApp('--ime-committed', ime);
     dismount();
     repinChatNow();
     scheduleFit();
@@ -1120,6 +1151,7 @@
     setMotion: setMotion,
     refreshColours: refreshTermTheme,
     repinChat: repinChat,
+    tellApp: tellApp,
     onTermInput: function (cb) { state.onTermInput = cb; },
     onTermResize: function (cb) { state.onTermResize = cb; },
     nextFrame: nextFrame,

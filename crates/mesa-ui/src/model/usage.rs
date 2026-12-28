@@ -99,6 +99,7 @@ impl AppModel {
     pub fn apply_message_usage(&mut self, usage: MessageUsage) {
         for view in &mut self.messages {
             if view.msg.id == usage.message_id && view.msg.session_id == usage.session_id {
+                let view = Rc::make_mut(view);
                 view.msg.input_tokens = Some(usage.input_tokens);
                 view.msg.cached_input_tokens = usage.cached_input_tokens;
                 view.msg.output_tokens = Some(usage.output_tokens);

@@ -14,6 +14,11 @@
   var DOUBLE_TAP_MS = 280;
   // How fast a turn dies away once the finger has gone.
   var SLOWING = 0.92;
+  // A phone draws the large view with so many points for each one of the page: this many while it
+  // stands still, and fewer, but never less than the last, while it moves and cannot keep up.
+  var SHARP = 2.5;
+  var MOVING = 2;
+  var COARSE = 1.1;
   // The renderer of the small pictures goes away when nobody has needed it for so long.
   var STILL_IDLE_MS = 8000;
 
@@ -183,7 +188,7 @@
     pen.fillRect(0, 0, side, side);
     var picture = new T.CanvasTexture(canvas);
     picture.colorSpace = T.SRGBColorSpace;
-    picture.anisotropy = 8;
+    picture.anisotropy = 4;
     var paint = new T.MeshBasicMaterial({ map: picture, transparent: true, depthWrite: false, toneMapped: false });
     return new T.Mesh(new T.PlaneGeometry(step * lines, step * lines), paint);
   }
@@ -215,8 +220,9 @@
     sun.position.set(middle.x + most * 1.2, box.min.y + most * 2.4, middle.z + most * 1.6);
     sun.target.position.copy(middle);
     sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
-    sun.shadow.radius = 5;
+    var fine = hasLines ? 1024 : 2048;
+    sun.shadow.mapSize.set(fine, fine);
+    sun.shadow.radius = 5 * fine / 2048;
     sun.shadow.bias = -0.0004;
     sun.shadow.normalBias = most * 0.004;
     var reach = most * 1.3;
@@ -226,7 +232,8 @@
     scene.add(sun, sun.target);
 
     var shade = new T.ShadowMaterial({ opacity: isDark() ? 0.5 : 0.22 });
-    var floor = new T.Mesh(new T.CircleGeometry(most * 4, 48), shade);
+    // No shadow falls farther than that, and each point of the floor costs as much as one of the thing.
+    var floor = new T.Mesh(new T.CircleGeometry(most * 2.6, 48), shade);
     floor.rotation.x = -Math.PI / 2;
     floor.position.set(middle.x, box.min.y, middle.z);
     floor.receiveShadow = true;
@@ -377,6 +384,10 @@
     var about = element('small', '', 'Opening…');
     dock.append(element('b', '', name), about);
     host.replaceChildren(canvas, dock);
+    // Once it has faded in, nobody sees the page behind: see `data-covers` in 45-live.css.
+    window.setTimeout(function () {
+      if (host.isConnected) { host.parentElement.dataset.covers = '1'; }
+    }, 480);
     three().then(function (T) {
       return parse(T, url).then(function (thing) {
         if (host.isConnected) { run(T, host, canvas, dock, about, thing); }
@@ -387,9 +398,52 @@
     });
   }
 
+  /* pace:begin */
+  /* How many points the moving picture may have, so that it stays smooth. `took(ms)` hears how
+     long each frame took. It only ever goes down: going up and down again would flicker. What does
+     not help is taken back, because then something else is slow. */
+  function pace(most, least) {
+    var FRAMES = 24;
+    var ratio = most;
+    var sum = 0;
+    var count = 0;
+    var before = null;
+    var done = false;
+    return {
+      ratio: function () { return ratio; },
+      took: function (ms) {
+        // The app was away, or the phone did something else.
+        if (done || ms > 500) { return; }
+        sum += ms;
+        count += 1;
+        if (count < FRAMES) { return; }
+        var mean = sum / count;
+        sum = count = 0;
+        if (before && mean > before.mean * 0.93) {
+          ratio = before.ratio;
+          done = true;
+          return;
+        }
+        before = null;
+        // 60 a second are smooth enough to keep it sharp.
+        if (mean < 18 || ratio <= least) { return; }
+        before = { mean: mean, ratio: ratio };
+        ratio = Math.max(least, ratio * Math.max(0.7, Math.sqrt(16 / mean)));
+      }
+    };
+  }
+  /* pace:end */
+
   function run(T, host, canvas, dock, about, thing) {
     var paint = painter(T, canvas);
-    paint.setPixelRatio(Math.min(window.devicePixelRatio, 2.5));
+    var sharp = Math.min(window.devicePixelRatio, SHARP);
+    var speed = pace(Math.min(sharp, MOVING), Math.min(sharp, COARSE));
+    var points = sharp;
+    var goes = false;
+    paint.setPixelRatio(points);
+    // The shadow only changes when the thing itself moves, and not when one walks around it.
+    paint.shadowMap.autoUpdate = false;
+    paint.shadowMap.needsUpdate = true;
     var mixer = stand(T, thing);
     var set = stage(T, paint, thing, true);
     about.textContent = facts(set, thing);
@@ -443,7 +497,8 @@
     function draw(now) {
       isAsked = false;
       if (!host.isConnected) { end(); return; }
-      var passed = Math.min(0.1, (now - last) / 1000);
+      var took = now - last;
+      var passed = Math.min(0.1, took / 1000);
       last = now;
       if (Math.abs(spin.turn) + Math.abs(spin.up) > 0.0004 && !fingers.size) {
         turn(spin.turn, spin.up);
@@ -453,7 +508,17 @@
       }
       if (playing && !isPaused) {
         mixer.update(passed);
+        paint.shadowMap.needsUpdate = true;
         ask();
+      }
+      // Only frames that follow each other tell how fast this phone is: a finger may rest.
+      if (goes && isAsked) { speed.took(took); }
+      goes = isAsked;
+      // The last frame of a movement is the one that stays, and it is sharp.
+      var wanted = isAsked || fingers.size ? speed.ratio() : sharp;
+      if (wanted !== points) {
+        points = wanted;
+        paint.setPixelRatio(points);
       }
       look(camera, eye.target, eye.turn, eye.up, eye.far);
       paint.render(set.scene, camera);

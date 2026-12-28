@@ -67,7 +67,7 @@ impl AppModel {
         if self.messages.iter().any(|view| view.msg.id == msg.id) {
             return;
         }
-        self.messages.push(message_view(msg));
+        self.messages.push(Rc::new(message_view(msg)));
     }
 
     /// Apply the final lifecycle event and flush any partial markdown
@@ -78,6 +78,7 @@ impl AppModel {
     pub fn apply_finished(&mut self, finished: StreamFinished, stream: Option<&StreamingMessage>) {
         for view in &mut self.messages {
             if view.msg.id == finished.message_id && view.msg.session_id == finished.session_id {
+                let view = Rc::make_mut(view);
                 let live = stream.filter(|entry| {
                     entry.session_id == finished.session_id
                         && entry.status == MessageStatus::Streaming
@@ -139,17 +140,12 @@ impl AppModel {
             return;
         }
         self.has_more = page.has_more;
-        let mut older: Vec<MessageView> = page
-            .messages
-            .into_iter()
-            .filter(|msg| !self.messages.iter().any(|view| view.msg.id == msg.id))
-            .map(message_view)
-            .collect();
+        let mut older = page.messages;
+        older.retain(|msg| !self.messages.iter().any(|view| view.msg.id == msg.id));
         if older.is_empty() {
             return;
         }
-        older.extend(std::mem::take(&mut self.messages));
-        self.messages = older;
+        self.messages.splice(0..0, message_rows(older));
     }
 
     /// Whether any visible turn is still streaming.

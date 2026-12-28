@@ -182,29 +182,14 @@ fn RowButtons(row: OwnTask) -> Element {
     }
 }
 
-/// Below an answer: what it has set up.
+/// Below an answer: one thing that it has set up.
 #[component]
-pub fn OwnCards(app: Signal<AppModel>, message_id: String) -> Element {
-    let rows: Vec<OwnTask> = {
-        let model = app.read();
-        let rows = model.own_tasks.rows.iter();
-        rows.filter(|row| row.message_id == message_id)
-            .cloned()
-            .collect()
-    };
-    rsx! {
-        for row in rows {
-            OwnCard { key: "{row.id}", app, row }
-        }
-    }
-}
-
-#[component]
-fn OwnCard(app: Signal<AppModel>, row: OwnTask) -> Element {
+pub fn OwnCard(app: Signal<AppModel>, row: OwnTask) -> Element {
     let nav = use_context::<Nav>();
     let now = use_now(row.state == OwnTaskState::Running);
     let is_task = matches!(row.kind, OwnTaskKind::Task(_));
-    let words = how_it_is(&row, now, app.read().own_tasks.allowed);
+    let allowed = use_memo(move || app.read().own_tasks.allowed);
+    let words = how_it_is(&row, now, allowed());
     let kind = if is_task { "Task · " } else { "" };
     let to_open = row.clone();
     rsx! {

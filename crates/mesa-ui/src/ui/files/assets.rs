@@ -1,8 +1,10 @@
 //! All pictures, 3D models and sounds of a project side by side. `mesa-made.js` brings each one
 //! when it comes near the screen, and opens the one that is tapped.
 
+use std::rc::Rc;
+
 use dioxus::prelude::*;
-use mesa_proto::{made_kind, Asset, MadeKind};
+use mesa_proto::{made_kind, Asset, Assets as AssetList, MadeKind};
 
 use crate::chat::asset_html;
 
@@ -23,8 +25,9 @@ fn of_kind<'a>(files: &'a [Asset], kind: MadeKind, needle: &str) -> Vec<&'a Asse
 }
 
 #[component]
-pub fn Assets(files: Vec<Asset>, more: bool, needle: String) -> Element {
-    let parts = PARTS.map(|(title, class, kind)| (title, class, of_kind(&files, kind, &needle)));
+pub fn Assets(all: Rc<AssetList>, needle: String) -> Element {
+    let parts =
+        PARTS.map(|(title, class, kind)| (title, class, of_kind(&all.files, kind, &needle)));
     let is_empty = parts.iter().all(|(.., files)| files.is_empty());
     rsx! {
         div { class: "assets",
@@ -50,7 +53,7 @@ pub fn Assets(files: Vec<Asset>, more: bool, needle: String) -> Element {
             if is_empty {
                 p { class: "empty-note", "No matches." }
             }
-            if more {
+            if all.more {
                 p { class: "empty-note", "There are more. Look for them by name in All files." }
             }
         }

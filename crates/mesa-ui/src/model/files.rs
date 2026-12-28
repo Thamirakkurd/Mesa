@@ -37,14 +37,14 @@ impl AppModel {
             self.files_picked.clear();
         }
         self.files_rel = listing.rel.clone();
-        self.files_listing = Some(listing);
+        self.files_listing = Some(Rc::new(listing));
     }
 
     /// What git says comes later than the folder. By then another one may be open.
     pub fn apply_git_marks(&mut self, marked: FilesListing) {
         if let Some(shown) = &mut self.files_listing {
             if shown.project_id == marked.project_id && shown.rel == marked.rel {
-                *shown = marked;
+                *shown = Rc::new(marked);
             }
         }
     }
@@ -53,7 +53,7 @@ impl AppModel {
     pub fn apply_assets(&mut self, assets: Assets) {
         if self.active_project_id.as_ref() == Some(&assets.project_id) {
             self.assets_open &= !assets.files.is_empty();
-            self.assets = assets;
+            self.assets = Rc::new(assets);
         }
     }
 
@@ -236,8 +236,8 @@ mod tests {
         let mut app = AppModel::default();
         app.apply_files_listing(folder("models", false));
         app.apply_git_marks(folder("", true));
-        assert_eq!(app.files_listing, Some(folder("models", false)));
+        assert_eq!(app.files_listing, Some(Rc::new(folder("models", false))));
         app.apply_git_marks(folder("models", true));
-        assert_eq!(app.files_listing, Some(folder("models", true)));
+        assert_eq!(app.files_listing, Some(Rc::new(folder("models", true))));
     }
 }

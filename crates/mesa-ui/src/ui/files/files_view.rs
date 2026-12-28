@@ -6,8 +6,10 @@
 //! swaps the pane to [`crate::ui::files::code_view::CodeView`]. Holding one selects it; what
 //! can be done with it is in [`crate::ui::files::pick`].
 
+use std::rc::Rc;
+
 use dioxus::prelude::*;
-use mesa_proto::{made_kind, Assets as AssetList, ClientBody, FileEntry};
+use mesa_proto::{made_kind, Assets as AssetList, ClientBody, FileEntry, FilesListing};
 
 use crate::bridge;
 
@@ -55,15 +57,19 @@ pub fn FilesView(
         }
     });
 
-    let snapshot = app.read();
-    let has_project = snapshot.active_project_id.is_some();
-    let folder = snapshot.files_rel.split('/').filter(|s| !s.is_empty());
-    let file = snapshot.files_file.is_some();
-    let depth = usize::from(has_project) + folder.count() + usize::from(file);
+    let shown = use_memo(move || {
+        let snapshot = app.read();
+        let has_project = snapshot.active_project_id.is_some();
+        let folder = snapshot.files_rel.split('/').filter(|s| !s.is_empty());
+        let file = snapshot.files_file.as_ref().map(|file| file.rel.clone());
+        let depth = usize::from(has_project) + folder.count() + usize::from(file.is_some());
+        (has_project, file, depth)
+    });
+    let (has_project, file, depth) = shown();
     rsx! {
         div { class: "files-pane", "data-nav-depth": "{depth}",
-            if let Some(file) = &snapshot.files_file {
-                CodeView { key: "{file.rel}", app }
+            if let Some(rel) = file {
+                CodeView { key: "{rel}", app }
             } else if !has_project {
                 ProjectChooser { app, overlay }
             } else {
@@ -73,11 +79,32 @@ pub fn FilesView(
     }
 }
 
+/// What the page needs to know about the open folder. The lists are shared, so that asking for
+/// it costs nothing while another part of the app changes.
+#[derive(Clone, PartialEq)]
+struct Folder {
+    rel: String,
+    listing: Option<Rc<FilesListing>>,
+    picked: Vec<String>,
+    assets: Rc<AssetList>,
+    assets_open: bool,
+}
+
 #[component]
 fn Directory(app: Signal<AppModel>, filter: Signal<String>, files_search: Signal<bool>) -> Element {
-    let snapshot = app.read();
-    let rel = &snapshot.files_rel;
-    let listing = snapshot.files_listing.as_ref();
+    let folder = use_memo(move || {
+        let model = app.read();
+        Folder {
+            rel: model.files_rel.clone(),
+            listing: model.files_listing.clone(),
+            picked: model.files_picked.clone(),
+            assets: model.assets.clone(),
+            assets_open: model.assets_open,
+        }
+    });
+    let folder = folder.read();
+    let rel = &folder.rel;
+    let listing = folder.listing.as_ref();
     let needle = if files_search() {
         filter.read().trim().to_lowercase()
     } else {
@@ -104,11 +131,11 @@ fn Directory(app: Signal<AppModel>, filter: Signal<String>, files_search: Signal
             crumbs,
             needle,
             entries,
-            picked: snapshot.files_picked.clone(),
+            picked: folder.picked.clone(),
             loading: listing.is_none(),
             truncated,
-            assets: snapshot.assets.clone(),
-            assets_open: snapshot.assets_open && rel.is_empty(),
+            assets: folder.assets.clone(),
+            assets_open: folder.assets_open && rel.is_empty(),
         }
     }
 }
@@ -163,7 +190,7 @@ fn FilesBody(
     picked: Vec<String>,
     loading: bool,
     truncated: bool,
-    assets: AssetList,
+    assets: Rc<AssetList>,
     assets_open: bool,
 ) -> Element {
     let last = crumbs.len().saturating_sub(1);
@@ -219,7 +246,7 @@ fn FilesBody(
                 }
             }
             if assets_open {
-                Assets { files: assets.files, more: assets.more, needle }
+                Assets { all: assets, needle }
             } else {
                 div { class: "file-list",
                     if loading {

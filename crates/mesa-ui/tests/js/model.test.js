@@ -256,3 +256,47 @@ test('authored thickness and colored glass are preserved by tuneGlass', () => {
   assert.equal(rubyGlass.thickness, 0.05, 'explicit thickness preserved');
   assert.equal(attenTouched, false, 'colored glass not re-tinted');
 });
+
+const pace = (() => {
+  const start = SOURCE.indexOf('/* pace:begin */');
+  const stop = SOURCE.indexOf('/* pace:end */');
+  assert.ok(start >= 0 && stop > start, 'pace markers are present');
+  return vm.runInNewContext(`(() => { ${SOURCE.slice(start, stop)}; return pace; })()`);
+})();
+
+// Plays `frames` frames; `cost(ratio)` tells how long one of them takes.
+function play(speed, frames, cost) {
+  for (let i = 0; i < frames; i += 1) speed.took(cost(speed.ratio()));
+}
+
+test('a smooth model stays as sharp as it was', () => {
+  for (const ms of [7, 8.3, 11.1, 16.7]) {
+    const speed = pace(2, 1.1);
+    play(speed, 600, () => ms);
+    assert.equal(speed.ratio(), 2, ms + ' ms');
+  }
+});
+
+test('a slow model gets fewer points until it is smooth, and never too few', () => {
+  const speed = pace(2, 1.1);
+  let last = speed.ratio();
+  play(speed, 600, (ratio) => {
+    assert.ok(ratio <= last, 'it went up again');
+    last = ratio;
+    return 9 * ratio * ratio;
+  });
+  assert.ok(9 * last * last < 20, 'still slow: ' + last);
+
+  const slow = pace(2, 1.1);
+  play(slow, 900, (ratio) => 40 * ratio * ratio);
+  assert.equal(slow.ratio(), 1.1);
+});
+
+test('fewer points that do not help are taken back, and a pause counts for nothing', () => {
+  const speed = pace(2, 1.1);
+  play(speed, 900, () => 40);
+  assert.equal(speed.ratio(), 2);
+  const paused = pace(2, 1.1);
+  play(paused, 100, () => 4000);
+  assert.equal(paused.ratio(), 2);
+});

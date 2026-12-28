@@ -11,5 +11,8 @@ mod ui;
 use crate::ui::shell::app::App;
 
 fn main() {
+    // By default Dioxus notes when each small piece of work begins and ends, in a list that the
+    // browser keeps for ever. That took half of the time of a typed letter.
+    let _ = dioxus::logger::init(dioxus::logger::tracing::Level::WARN);
     dioxus::launch(App);
 }

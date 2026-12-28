@@ -3,6 +3,8 @@
 //! The scroller and the scroll pill are siblings inside `.chat-pane`, so the JS
 //! bridge can mark the parent `data-scrolled-up` and CSS reveals the pill.
 
+use std::rc::Rc;
+
 use dioxus::prelude::*;
 use js_sys::Date;
 use mesa_proto::{
@@ -12,7 +14,7 @@ use mesa_proto::{
 use crate::bridge;
 use crate::format::relative_time;
 use crate::model::{ActiveStreamState, AppModel, MessageView};
-use crate::ui::chat::message::MessageRow;
+use crate::ui::chat::message::{Extras, MessageRow};
 use crate::ui::chat::orchestrator_run::OrchestratorRunRow;
 use crate::ui::chat::table_run::TableRunRow;
 use crate::ui::chat::waiting::WaitingWords;
@@ -29,8 +31,21 @@ pub fn ChatPane(
     stream: Signal<ActiveStreamState>,
     overlay: Signal<Overlay>,
 ) -> Element {
+    let nav = use_context::<Nav>();
+    // The app changes with each letter that is typed. This says whether the chat did.
+    let shown = use_memo(move || Shown::of(&app.read(), Date::now() as u64));
+    // What makes the column longer without being one of its rows.
+    let beside = use_memo(move || {
+        let state = app.read();
+        (
+            state.queue.len(),
+            state.sent_files.len(),
+            state.own_tasks.rows.len(),
+            state.scroll_target.clone(),
+        )
+    });
     use_effect(move || {
-        // Reading the turn count and the live tail lengths re-pins the scroller
+        // Reading the rows and the live tail lengths re-pins the scroller
         // after each coalesced delta while the user has not scrolled away.
         // Live tails now live in the stream signal; reading it here (effect
         // scope only) re-runs this pin per delta without re-rendering the
@@ -41,29 +56,19 @@ pub fn ChatPane(
             .iter()
             .map(|(id, entry)| (id.clone(), entry.content.len(), entry.thinking.len()))
             .collect::<Vec<_>>();
-        let jump = {
-            let state = app.read();
-            let _count = (state.messages.len(), state.queue.len());
-            let _tail = state
-                .messages
-                .last()
-                .map(|view| (view.msg.content.len(), view.msg.thinking.len()));
-            // Orchestrator runs render inline too: a new step or merged
-            // output re-pins the scroller like a new message would.
-            let _runs: usize = state
-                .sectioned_runs
-                .iter()
-                .map(|run| run.sections.len() + run.merged_output.len())
-                .sum();
-            let _tables: usize = state.table_runs.iter().map(table_text_len).sum();
-            state.scroll_target.clone().map(|(session, id)| {
-                let active = state.active_session_id.as_deref() == Some(session.as_str());
-                let found = state.messages.iter().any(|view| view.msg.id == id);
-                let first = state.messages.first().map(|view| view.msg.id.clone());
-                (session, id, active, found, state.has_more, first)
-            })
-        };
-        if let Some((_, id, true, found, has_more, first)) = jump {
+        // Orchestrator runs render inline too: a new step or merged output
+        // re-pins the scroller like a new message would.
+        let _rows = shown.read();
+        // While another tab was open, nothing could be scrolled.
+        let _tab = (nav.view)();
+        let jump = beside.read().3.clone().map(|(session, id)| {
+            let state = app.peek();
+            let active = state.active_session_id.as_deref() == Some(session.as_str());
+            let found = state.messages.iter().any(|view| view.msg.id == id);
+            let first = state.messages.first().map(|view| view.msg.id.clone());
+            (id, active, found, state.has_more, first)
+        });
+        if let Some((id, true, found, has_more, first)) = jump {
             if found {
                 if bridge::scroll_to_message(&format!("msg-{id}")) {
                     app.write().scroll_target = None;
@@ -75,7 +80,7 @@ pub fn ChatPane(
             // or to the end of history, which clears the target).
             if has_more {
                 if let Some(before) = first {
-                    let session_id = app.read().active_session_id.clone().unwrap_or_default();
+                    let session_id = app.peek().active_session_id.clone().unwrap_or_default();
                     bridge::send_body(ClientBody::LoadOlderMessages {
                         session_id,
                         before_message_id: before,
@@ -88,20 +93,19 @@ pub fn ChatPane(
         bridge::chat_after_render(SCROLLER_ID);
     });
 
-    let state = app.read();
-    let has_more = state.has_more;
-    let keyed = state.providers.iter().any(|provider| provider.has_api_key)
-        || state.harnesses.values().any(|info| info.accepts_turns());
-    let session_id = state.active_session_id.clone().unwrap_or_default();
+    let Shown {
+        rows,
+        first_id,
+        has_more,
+        keyed,
+        session_id,
+    } = shown();
     use_effect(use_reactive!(|session_id| {
         if !session_id.is_empty() {
             bridge::send_body(ClientBody::ShowFiles { session_id });
         }
     }));
     let depth = usize::from(!session_id.is_empty());
-    let first_id = state.messages.first().map(|view| view.msg.id.clone());
-    let rows = chat_items(&state);
-    drop(state);
 
     rsx! {
         div { id: "{SCROLLER_ID}", class: "chat-scroller", "data-nav-depth": "{depth}",
@@ -143,10 +147,28 @@ pub fn ChatPane(
     }
 }
 
-/// Characters a table run has produced so far (seats plus synthesis).
-fn table_text_len(run: &TableRunSummary) -> usize {
-    let seats: usize = run.seats.iter().map(|seat| seat.content.len()).sum();
-    seats + run.synthesis.len()
+/// What the chat pane itself shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Shown {
+    rows: Vec<ChatItem>,
+    /// The oldest message that is loaded.
+    first_id: Option<String>,
+    has_more: bool,
+    keyed: bool,
+    session_id: String,
+}
+
+impl Shown {
+    fn of(state: &AppModel, now: u64) -> Self {
+        Self {
+            rows: chat_items(state, now),
+            first_id: state.messages.first().map(|view| view.msg.id.clone()),
+            has_more: state.has_more,
+            keyed: state.providers.iter().any(|provider| provider.has_api_key)
+                || state.harnesses.values().any(|info| info.accepts_turns()),
+            session_id: state.active_session_id.clone().unwrap_or_default(),
+        }
+    }
 }
 
 /// One row of the chat column: a persisted message or an inline
@@ -154,8 +176,9 @@ fn table_text_len(run: &TableRunSummary) -> usize {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ChatItem {
     Message {
-        view: Box<MessageView>,
+        view: Rc<MessageView>,
         checkpoint: Option<TurnCheckpointSummary>,
+        extras: Extras,
         is_last: bool,
     },
     Run(SectionedRunSummary),
@@ -185,7 +208,7 @@ impl ChatItem {
 /// Orchestrator runs. While older message pages are still unloaded, runs
 /// older than the first loaded message are held back so they never
 /// float above the history gap.
-fn chat_items(state: &AppModel) -> Vec<ChatItem> {
+fn chat_items(state: &AppModel, now: u64) -> Vec<ChatItem> {
     let active = state.active_session_id.as_deref().unwrap_or_default();
     let floor = if state.has_more {
         state
@@ -199,12 +222,13 @@ fn chat_items(state: &AppModel) -> Vec<ChatItem> {
         .messages
         .iter()
         .map(|view| ChatItem::Message {
-            view: Box::new(view.clone()),
+            view: view.clone(),
             checkpoint: state
                 .checkpoints
                 .iter()
                 .find(|row| row.message_id == view.msg.id)
                 .cloned(),
+            extras: Extras::of(state, view),
             is_last: false,
         })
         .collect();
@@ -228,7 +252,14 @@ fn chat_items(state: &AppModel) -> Vec<ChatItem> {
     );
     // Stable sort: equal timestamps keep messages before runs.
     items.sort_by_key(ChatItem::created_at_ms);
-    if let Some(ChatItem::Message { is_last, .. }) = items.last_mut() {
+    if let Some(ChatItem::Message {
+        view,
+        extras,
+        is_last,
+        ..
+    }) = items.last_mut()
+    {
+        extras.add_plan(state, view, now);
         *is_last = true;
     }
     items
@@ -246,9 +277,10 @@ fn ChatItemRow(
         ChatItem::Message {
             view,
             checkpoint,
+            extras,
             is_last,
         } => rsx! {
-            MessageRow { app, stream, view: *view, overlay, checkpoint, is_last }
+            MessageRow { app, stream, view, overlay, checkpoint, extras, is_last }
         },
         ChatItem::Run(run) => rsx! {
             OrchestratorRunRow { app, run, stream, overlay }
@@ -277,10 +309,16 @@ fn EmptyState(keyed: bool, app: Signal<AppModel>) -> Element {
     let nav = use_context::<Nav>();
     let hello = greeting(Date::new_0().get_hours());
     let (hello, name) = hello.split_once(", ").unwrap_or((hello, ""));
-    let project = app.read().active_project_name();
-    let mut recent = app.read().visible_sessions();
-    recent.sort_by_key(|session| std::cmp::Reverse(session.updated_at_ms));
-    recent.truncate(RECENT);
+    let shown = use_memo(move || {
+        let state = app.read();
+        let mut recent = state.visible_sessions();
+        recent.sort_by_key(|session| std::cmp::Reverse(session.updated_at_ms));
+        recent.truncate(RECENT);
+        (state.active_project_name(), recent)
+    });
+    let (project, recent) = shown();
+    // How long ago that was is told anew when the user comes back to this tab.
+    let _tab = (nav.view)();
     let now = Date::now() as u64;
     rsx! {
         div { class: "empty-state",
@@ -355,14 +393,16 @@ fn RecentRow(session: SessionSummary, now: u64) -> Element {
 
 #[cfg(test)]
 mod tests {
-    use mesa_proto::{ChatMessage, MessageRole, MessageStatus, SectionedRunSummary};
+    use std::rc::Rc;
 
-    use super::{chat_items, greeting, ChatItem};
+    use mesa_proto::{ChatMessage, MessageRole, MessageStatus, MessageUsage, SectionedRunSummary};
+
+    use super::{chat_items, greeting, ChatItem, Shown};
     use crate::chat::StreamingDoc;
     use crate::model::{AppModel, MessageView};
 
-    fn view(id: &str, at: u64) -> MessageView {
-        MessageView {
+    fn view(id: &str, at: u64) -> Rc<MessageView> {
+        Rc::new(MessageView {
             msg: ChatMessage {
                 id: id.to_owned(),
                 session_id: "s1".to_owned(),
@@ -387,7 +427,7 @@ mod tests {
             doc: StreamingDoc::default(),
             tool_capped: false,
             tool_marks: Vec::new(),
-        }
+        })
     }
 
     fn run(id: &str, session: &str, at: u64) -> SectionedRunSummary {
@@ -411,6 +451,37 @@ mod tests {
         assert_eq!(greeting(4), "Hello, night owl");
     }
 
+    /// Each letter that is typed changes the app, but must not copy or draw the chat again.
+    #[test]
+    fn typing_leaves_the_chat_as_it_is() {
+        let mut model = AppModel {
+            active_session_id: Some("s1".to_owned()),
+            messages: vec![view("m1", 10), view("m2", 30)],
+            ..AppModel::default()
+        };
+        let before = Shown::of(&model, 0);
+        model.draft.push('a');
+        assert_eq!(Shown::of(&model, 0), before);
+        let same = |shown: &Shown, at: usize| match (&shown.rows[at], &before.rows[at]) {
+            (ChatItem::Message { view: now, .. }, ChatItem::Message { view: old, .. }) => {
+                Rc::ptr_eq(now, old)
+            }
+            _ => false,
+        };
+        assert!(same(&Shown::of(&model, 0), 0) && same(&Shown::of(&model, 0), 1));
+
+        // What does change is another row, and the ones beside it are still the same.
+        model.apply_message_usage(MessageUsage {
+            message_id: "m2".to_owned(),
+            session_id: "s1".to_owned(),
+            output_tokens: 7,
+            ..MessageUsage::default()
+        });
+        let after = Shown::of(&model, 0);
+        assert_ne!(after, before);
+        assert!(same(&after, 0) && !same(&after, 1));
+    }
+
     #[test]
     fn runs_interleave_by_time_for_the_active_session_only() {
         let model = AppModel {
@@ -419,7 +490,7 @@ mod tests {
             sectioned_runs: vec![run("r1", "s1", 20), run("r2", "other", 25)],
             ..AppModel::default()
         };
-        let keys: Vec<String> = chat_items(&model).iter().map(ChatItem::key).collect();
+        let keys: Vec<String> = chat_items(&model, 0).iter().map(ChatItem::key).collect();
         assert_eq!(keys, ["m1", "run-r1", "m2"]);
     }
 
@@ -431,7 +502,7 @@ mod tests {
             sectioned_runs: vec![run("r1", "s1", 20)],
             ..AppModel::default()
         };
-        let items = chat_items(&model);
+        let items = chat_items(&model, 0);
         assert!(matches!(
             items.first(),
             Some(ChatItem::Message { is_last: false, .. })
@@ -448,7 +519,7 @@ mod tests {
             has_more: true,
             ..AppModel::default()
         };
-        let keys: Vec<String> = chat_items(&model).iter().map(ChatItem::key).collect();
+        let keys: Vec<String> = chat_items(&model, 0).iter().map(ChatItem::key).collect();
         assert_eq!(keys, ["m5", "run-new"]);
     }
 }

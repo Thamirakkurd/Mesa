@@ -1,6 +1,8 @@
 //! The Summary sheet: a vertical timeline of everything the agent did in one reply.
 //! Tapping a step opens its page. The list stays where it was underneath.
 
+use std::rc::Rc;
+
 use dioxus::prelude::*;
 use mesa_proto::{MessageStatus, ToolCallDelta};
 
@@ -33,7 +35,7 @@ pub fn StepsSheet(
 ) -> Element {
     let nav = use_context::<Nav>();
     let target = (nav.steps)();
-    let found: Option<MessageView> = target.and_then(|id| {
+    let found: Option<Rc<MessageView>> = target.and_then(|id| {
         app.read()
             .messages
             .iter()
@@ -181,7 +183,7 @@ fn timeline_entries(view: &MessageView) -> Vec<TimelineEntry> {
 /// Interleaved thinking steps and tool calls in chronological order, then
 /// the live step when still streaming.
 #[component]
-fn Timeline(view: MessageView, mut open: Signal<Option<String>>) -> Element {
+fn Timeline(view: Rc<MessageView>, mut open: Signal<Option<String>>) -> Element {
     let streaming = view.msg.status == MessageStatus::Streaming;
     let entries = timeline_entries(&view);
     let has_entries = !entries.is_empty();

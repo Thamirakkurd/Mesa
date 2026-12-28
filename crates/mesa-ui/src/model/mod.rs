@@ -5,6 +5,7 @@
 //! is synchronous and cheap enough to run inside the 30 Hz coalescing loop.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use mesa_proto::{
     format_harness_model_label, group_harness_models, AppPatch, AppSnapshot, AppearanceMode,
@@ -270,7 +271,7 @@ impl ComposerMode {
 pub struct AppModel {
     pub sessions: Vec<SessionSummary>,
     pub active_session_id: Option<String>,
-    pub messages: Vec<MessageView>,
+    pub messages: Vec<Rc<MessageView>>,
     pub has_more: bool,
     pub providers: Vec<ProviderInfo>,
     pub daemon_sha: String,
@@ -349,7 +350,7 @@ pub struct AppModel {
     /// while the host is still reading the gallery).
     pub recent_media: Option<Vec<mesa_proto::RecentMediaItem>>,
     /// The files that went with messages, by the id of the message.
-    pub sent_files: HashMap<String, Vec<AttachmentSummary>>,
+    pub sent_files: HashMap<String, Rc<Vec<AttachmentSummary>>>,
     /// The last picture that was asked for in its full size.
     pub picture: Option<LargePicture>,
     /// Unsent composer text. Kept on the model (not in the Composer
@@ -391,9 +392,9 @@ pub struct AppModel {
     pub github_device_flow: Option<GitHubDeviceFlow>,
     pub ready: bool,
     /// Latest Files-tab listing (`None` until the first `ListDir` answers).
-    pub files_listing: Option<FilesListing>,
+    pub files_listing: Option<Rc<FilesListing>>,
     /// The pictures, 3D models and sounds of the open project.
-    pub assets: Assets,
+    pub assets: Rc<Assets>,
     /// Whether the Files tab shows those, and not the folders.
     pub assets_open: bool,
     /// Project-relative directory the Files tab is browsing (`""` = root).
@@ -528,7 +529,7 @@ impl AppModel {
             self.permission_note.clear();
         }
         self.active_session_id = snapshot.active_session_id;
-        self.messages = snapshot.messages.into_iter().map(message_view).collect();
+        self.messages = message_rows(snapshot.messages);
         self.has_more = snapshot.has_more_messages;
         self.providers = snapshot.providers;
         self.daemon_sha = snapshot.daemon_sha;
@@ -538,7 +539,7 @@ impl AppModel {
             // Files/preview state is keyed to the project; never show the
             // previous project's tree or open file after a switch.
             self.files_listing = None;
-            self.assets = Assets::default();
+            self.assets = Rc::default();
             self.assets_open = false;
             self.files_rel.clear();
             self.files_picked.clear();
@@ -700,7 +701,7 @@ impl AppModel {
             self.upsert_session_row(row);
         }
         self.active_session_id = active_session_id;
-        self.messages = messages.into_iter().map(message_view).collect();
+        self.messages = message_rows(messages);
         self.has_more = has_more;
         self.ready = true;
         if changed {
@@ -742,7 +743,7 @@ impl AppModel {
             // Files/preview state is keyed to the project; never show the
             // previous project's tree or open file after a switch.
             self.files_listing = None;
-            self.assets = Assets::default();
+            self.assets = Rc::default();
             self.assets_open = false;
             self.files_rel.clear();
             self.files_picked.clear();
@@ -924,6 +925,16 @@ fn patch_bool(value_json: &str) -> Option<bool> {
 /// notes, so cold replay can resurrect the Continue chip.
 fn paused_note(content: &str) -> bool {
     content.contains("[Tool loop paused") || content.contains("[Output truncated at max tokens")
+}
+
+/// Rows for a page of messages. They are shared, never copied: the page asks for all of them
+/// after each small change, and finds out at once that none of them is another one.
+fn message_rows(messages: Vec<ChatMessage>) -> Vec<Rc<MessageView>> {
+    messages
+        .into_iter()
+        .map(message_view)
+        .map(Rc::new)
+        .collect()
 }
 
 /// Completed turns render once; streaming turns keep a live markdown tail.

@@ -108,6 +108,23 @@
   }
 }
 
+/* The page that comes lies above the others, so that one that goes takes no taps. Taking them away
+   with `pointer-events` styled each of its elements anew, because they all inherit it. */
+.stage {
+  isolation: isolate;
+}
+
+.enter-right,
+.enter-left {
+  z-index: 1;
+}
+
+/* A long chat behind another tab stays finished. Building it again took a tenth of a second. */
+.stage > .chat-pane.hidden {
+  display: flex !important;
+  content-visibility: hidden;
+}
+
 .moving > .enter-right {
   animation: tab-in-right 0.5s var(--glide) both;
 }
@@ -118,7 +135,6 @@
 
 .leave-left,
 .leave-right {
-  pointer-events: none;
   animation: tab-out 0.09s ease-out both;
 }
 
@@ -126,10 +142,11 @@
   --to: 24px;
 }
 
-/* The first rows of a page arrive one after the other. */
-.moving > :is(.enter-right, .enter-left) .stack-front .page > *,
-.moving > :is(.enter-right, .enter-left) .file-list > :nth-child(-n + 10),
-.moving > :is(.enter-right, .enter-left) .choose-cards > *,
+/* The first rows of a page arrive one after the other. A rule that ends in "any child" makes the
+   browser style everything below anew when its class comes or goes, so the chat never has it. */
+.rows-rise.rows-rise .stack-front .page > *,
+.rows-rise.rows-rise .file-list > :nth-child(-n + 10),
+.rows-rise.rows-rise .choose-cards > *,
 .moving > :is(.enter-right, .enter-left) .home-rise {
   animation: rise 0.6s var(--spring) both;
   animation-delay: calc(var(--n, 0) * 34ms);

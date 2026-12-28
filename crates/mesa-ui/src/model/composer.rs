@@ -11,7 +11,7 @@ impl AppModel {
     pub fn apply_sent_files(&mut self, messages: Vec<mesa_proto::SentFiles>) {
         let sent = messages
             .into_iter()
-            .map(|sent| (sent.message_id, sent.files));
+            .map(|sent| (sent.message_id, Rc::new(sent.files)));
         self.sent_files.extend(sent);
     }
 

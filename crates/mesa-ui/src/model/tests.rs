@@ -1,4 +1,4 @@
-use super::{paused_note, AppModel};
+use super::{message_rows, paused_note, AppModel};
 use mesa_proto::{AttachmentSummary, FileContent};
 
 #[test]
@@ -113,7 +113,7 @@ fn stream_deltas_live_outside_app_model_until_finished_merges() {
     };
     let mut model = AppModel {
         active_session_id: Some("s1".to_owned()),
-        messages: vec![message_view(placeholder.clone())],
+        messages: message_rows(vec![placeholder.clone()]),
         draft: "typed mid-stream".to_owned(),
         ..AppModel::default()
     };

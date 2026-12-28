@@ -126,7 +126,8 @@ pub fn DraftAnswer(
     if state.draft_read.as_ref() == Some(&view.msg.id) {
         return rsx! {};
     }
-    let message = live_view(view, stream).msg;
+    let view = live_view(view, stream);
+    let message = &view.msg;
     let words = match (&message.status, &message.error_text) {
         (MessageStatus::Error, Some(error)) => error.clone(),
         _ => plain(&message.content),

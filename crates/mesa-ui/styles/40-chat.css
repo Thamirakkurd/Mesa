@@ -1,5 +1,10 @@
 /* ---- home ---- */
+/* Nothing in the chat uses these heights. They end here, so that a new one does not style every
+   message anew: see `tellApp` in mesa-bridge.js. */
 .chat-column {
+  --dock: 0px;
+  --ime: 0px;
+  --ime-committed: 0px;
   width: 100%;
   max-width: 720px;
   margin: 0 auto;

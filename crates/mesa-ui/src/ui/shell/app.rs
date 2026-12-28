@@ -103,7 +103,7 @@ pub fn App() -> Element {
     install_made_handler(app, overlay, nav);
     install_draft_handler(app);
 
-    // One commit per animation frame (250 ms fallback when hidden).
+    // One commit per animation frame (250 ms fallback when hidden), and none while nothing comes.
     use_future(move || {
         let stores = Stores {
             health,
@@ -162,29 +162,38 @@ pub fn App() -> Element {
         }
     };
     // The empty chat is the home page: it shows the landscape, every other page covers it.
-    let home = current == View::Chat && app.read().is_home();
+    let shown = use_memo(move || {
+        let model = app.read();
+        let modal = model.select_text.is_some()
+            || model.programs.ask.is_some()
+            || (!model.permission_queue.is_empty() && !model.permission_minimized);
+        let open = model.active_session_id.clone().unwrap_or_default();
+        (model.is_home(), open, modal)
+    });
+    let (is_home, active_session, modal) = shown();
+    let home = current == View::Chat && is_home;
     let app_class = if home { "app home" } else { "app" };
-    let stage_class = if leaving_view.is_some() || first() {
-        "stage moving"
-    } else {
-        "stage"
-    };
+    let moves = leaving_view.is_some() || first();
+    let stage_class = if moves { "stage moving" } else { "stage" };
     // Changes when a chat opens, so that it can grow out of the card that was tapped.
     let open_chat = if current == View::Chat && !home {
-        app.read().active_session_id.clone().unwrap_or_default()
+        active_session
     } else {
         String::new()
     };
     let chat_class = pane(View::Chat, "chat-pane");
     let term_class = pane(View::Terminal, "term-pane");
-    let files_class = pane(View::Files, "files-pane");
-    let menu_class = pane(View::Menu, "menu-pane");
-    let modal = {
-        let model = app.read();
-        model.select_text.is_some()
-            || model.programs.ask.is_some()
-            || (!model.permission_queue.is_empty() && !model.permission_minimized)
+    // Their first rows arrive one after the other.
+    let with_rows = |this: View, base: &str| -> String {
+        let rise = if moves && current == this {
+            " rows-rise"
+        } else {
+            ""
+        };
+        pane(this, base) + rise
     };
+    let files_class = with_rows(View::Files, "files-pane");
+    let menu_class = with_rows(View::Menu, "menu-pane");
     let blocked = draft() || overlay() != Overlay::None || nav.action.read().is_some() || modal;
     rsx! {
         div { class: "{app_class}", "data-chat": "{open_chat}",
@@ -457,6 +466,7 @@ fn files_back(mut app: Signal<AppModel>, mut armed: Signal<Option<String>>) -> b
 /// daemon frames arrived since the last vsync.
 async fn run_coalescing_loop(inbox: Inbox, mut stores: Stores) {
     loop {
+        bridge::arrival(&inbox).await;
         bridge::next_frame().await;
         let batch: Vec<DaemonFrame> = inbox.borrow_mut().drain(..).collect();
         for frame in batch {
@@ -486,7 +496,7 @@ fn apply_stream_delta(delta: StreamDelta, stores: &mut Stores) {
     };
     let id = delta.message_id.clone();
     let mut stream = stores.stream.write();
-    stream.apply_delta(delta, seed.as_ref());
+    stream.apply_delta(delta, seed.as_deref());
     if stream.is_first_word(&id) {
         let app = stores.app.peek();
         let row = app.messages.iter().find(|view| view.msg.id == id);

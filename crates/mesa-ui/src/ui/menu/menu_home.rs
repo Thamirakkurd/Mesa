@@ -299,19 +299,21 @@ fn ProjectList(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
 #[component]
 fn ProjectsGroup(app: Signal<AppModel>, mut overlay: Signal<Overlay>) -> Element {
     let nav = use_context::<Nav>();
-    let projects: Vec<(String, String, String)> = app
-        .read()
-        .projects
-        .iter()
-        .map(|project| {
+    let shown = use_memo(move || {
+        let model = app.read();
+        let projects = model.projects.iter().map(|project| {
             (
                 project.id.clone(),
                 project.name.clone(),
                 project.default_branch.clone(),
             )
-        })
-        .collect();
-    let active_project = app.read().active_project_id.clone();
+        });
+        (
+            projects.collect::<Vec<_>>(),
+            model.active_project_id.clone(),
+        )
+    });
+    let (projects, active_project) = shown();
     let general_active = active_project.is_none();
     rsx! {
         div { class: "projects-heading",
@@ -417,15 +419,16 @@ pub(crate) fn ProjectCard(
 fn RecentsGroup(app: Signal<AppModel>) -> Element {
     let nav = use_context::<Nav>();
     let mut show_all = use_signal(|| false);
-    let (sessions, active_session, generating) = {
+    let shown = use_memo(move || {
         let model = app.read();
-        (
-            model.visible_sessions(),
-            model.active_session_id.clone(),
-            model.is_generating(),
-        )
-    };
-    let elsewhere = app.read().sessions.len() > sessions.len();
+        let sessions = model.visible_sessions();
+        let elsewhere = model.sessions.len() > sessions.len();
+        let active = model.active_session_id.clone();
+        (sessions, active, model.is_generating(), elsewhere)
+    });
+    let (sessions, active_session, generating, elsewhere) = shown();
+    // How long ago that was is told anew when the user comes back to this tab.
+    let _tab = (nav.view)();
     let total = sessions.len();
     let limit = if show_all() { usize::MAX } else { RECENT_LIMIT };
     let (now, offset) = clock();

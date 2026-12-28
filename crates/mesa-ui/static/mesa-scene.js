@@ -160,7 +160,7 @@
     var now = current();
     var look = root.dataset;
     var size = function (name) { return parseFloat(root.style.getPropertyValue(name)) || 0; };
-    var bar = Math.max(0, size('--dock') - size('--sab'));
+    var bar = Math.max(0, (parseFloat(look.dock) || 0) - size('--sab'));
     var line = [
       now.hue, now.colour, look.appearance || 'light', state.choice, look.blur === 'off' ? 0 : 1,
       look.motion === 'reduced' ? 1 : 0, look.home === '1' ? 1 : 0, bar
@@ -171,7 +171,7 @@
   }
   new MutationObserver(tell).observe(root, {
     attributes: true,
-    attributeFilter: ['style', 'data-appearance', 'data-blur', 'data-motion', 'data-home']
+    attributeFilter: ['style', 'data-appearance', 'data-blur', 'data-motion', 'data-home', 'data-dock']
   });
 
   state.choice = read('mesa.scene') || 'wallpaper';
