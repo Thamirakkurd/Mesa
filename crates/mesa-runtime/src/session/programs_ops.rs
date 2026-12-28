@@ -22,8 +22,8 @@ use crate::resources::storage;
 use crate::shape;
 use crate::ubuntu::{self, other_linux, ubuntu_ready, ubuntu_rootfs_dir};
 
-/// How often it looks for newer versions while somebody opens the page.
-const LOOK_AGAIN: Duration = Duration::from_secs(3 * 60 * 60);
+/// How often it looks for newer versions automatically while somebody opens the page.
+const LOOK_AGAIN: Duration = Duration::from_secs(15 * 60);
 /// A "no" counts for so long. An AI that tries again at once must not ask again.
 const NO_LASTS: Duration = Duration::from_secs(10 * 60);
 /// Setting up Debian is this much of the first install, of 100.
@@ -43,6 +43,8 @@ pub(super) struct ProgramsState {
     next: VecDeque<Task>,
     newest: HashMap<String, String>,
     looked_at: Option<Instant>,
+    looking: bool,
+    manual_check: bool,
     updated_at: u64,
     /// This picture becomes a 3D model as soon as the 3D maker is there.
     picture: Option<Picture>,
@@ -97,7 +99,7 @@ pub(crate) enum Told {
     News(u64, News),
     /// What it does now, and how far it is.
     Step(u64, String, u8),
-    Newest(HashMap<String, String>),
+    Newest(Result<HashMap<String, String>, String>),
     Found(Vec<Program>),
     /// How many megabytes the Ubuntu before takes.
     Before(u32),
@@ -108,7 +110,11 @@ impl Session {
         match op {
             ProgramsOp::Look => {
                 self.load_ubuntu_update().await;
-                self.look_for_versions();
+                self.look_for_versions(false);
+            }
+            ProgramsOp::CheckUpdates => {
+                self.load_ubuntu_update().await;
+                self.look_for_versions(true);
             }
             ProgramsOp::Find(words) => self.find_programs(words.trim()),
             ProgramsOp::Install(id) => {
@@ -352,8 +358,23 @@ impl Session {
 
     pub(super) async fn on_programs_told(&mut self, told: Told) {
         match told {
-            Told::Newest(newest) => {
-                self.programs.newest.extend(newest);
+            Told::Newest(result) => {
+                self.programs.looking = false;
+                self.programs.shown.checking = false;
+                let manual = std::mem::take(&mut self.programs.manual_check);
+                match result {
+                    Ok(newest) => {
+                        self.programs.looked_at = Some(Instant::now());
+                        self.programs.newest.extend(newest);
+                    }
+                    Err(err) => {
+                        log::warn!("Programs version check failed: {err}");
+                        if manual {
+                            self.programs.shown.problem =
+                                "Could not check for updates. Is the phone online?".to_owned();
+                        }
+                    }
+                }
                 self.show_programs().await;
             }
             Told::Found(found) => {
@@ -560,7 +581,7 @@ impl Session {
             return;
         };
         let program = self.program(&id);
-        self.look_for_versions();
+        self.look_for_versions(false);
         self.programs.asked += 1;
         if !self.shared.host_status().ui_foreground {
             let text = format!("The AI needs {}. Shall Mesa install it?", program.name);
@@ -685,12 +706,17 @@ impl Session {
         program
     }
 
-    fn look_for_versions(&mut self) {
+    fn look_for_versions(&mut self, force: bool) {
         let is_fresh = |at: Instant| at.elapsed() < LOOK_AGAIN;
-        if self.programs.looked_at.is_some_and(is_fresh) {
+        if force {
+            self.programs.manual_check = true;
+            self.programs.shown.checking = true;
+            self.programs.shown.problem.clear();
+        }
+        if self.programs.looking || (!force && self.programs.looked_at.is_some_and(is_fresh)) {
             return;
         }
-        self.programs.looked_at = Some(Instant::now());
+        self.programs.looking = true;
         let known = programs::known()
             .iter()
             .map(|entry| entry.packages[0].to_owned());
@@ -700,12 +726,8 @@ impl Session {
         let packages: Vec<String> = known.chain(mine).collect();
         let tx = self.aux_tx.clone();
         tokio::spawn(async move {
-            match programs::newest(&packages).await {
-                Ok(newest) => {
-                    let _ = tx.send(AuxEvent::Programs(Told::Newest(newest)));
-                }
-                Err(err) => log::warn!("Debian does not say its newest versions: {err}"),
-            }
+            let result = programs::newest(&packages).await;
+            let _ = tx.send(AuxEvent::Programs(Told::Newest(result)));
         });
     }
 

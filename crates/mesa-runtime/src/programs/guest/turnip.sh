@@ -4,12 +4,17 @@
 # others. `apt.sh` reads this file.
 
 turnip_package() {
-    local version=26.3.3
-    local from="https://github.com/Thamirakkurd/Mesa/releases/download/turnip-v${version}"
-    local name=turnip-linux-arm64.tar.gz at=/var/cache/mesa-turnip
+    local repo="https://github.com/Thamirakkurd/Mesa"
+    local version from name=turnip-linux-arm64.tar.gz at=/var/cache/mesa-turnip
     install curl ca-certificates > /dev/null 2>&1
+    version=$(curl -fsSL --retry 3 "$repo.git/info/refs?service=git-upload-pack" |
+        tr '\0\r' '\n\n' |
+        sed -n 's#.* refs/tags/turnip-v\([0-9][0-9]*\(\.[0-9][0-9]*\)*\)$#\1#p' |
+        sort -V | tail -n 1)
+    [[ $version =~ ^[0-9]+(\.[0-9]+)*$ ]] || fail "Turnip could not be downloaded. Is the phone online?"
+    from="$repo/releases/download/turnip-v${version}"
     PACKAGE=$at.deb
-    [ "$(dpkg-query -W -f='${Version}' mesa-turnip 2> /dev/null)" != "$version" ] || { PACKAGE=mesa-turnip; return; }
+    [ "$(dpkg-query -W -f='${Status} ${Version}' mesa-turnip 2> /dev/null)" != "install ok installed $version" ] || { PACKAGE=mesa-turnip; return; }
     rm -rf "$at" "$at.tar.gz" && mkdir -p "$at/DEBIAN" "$at/usr/lib/mesa-turnip" "$at/usr/bin"
     # apt says how far a download is in these words, and Mesa knows them.
     curl -fL --retry 3 -# -o "$at.tar.gz" "$from/$name" 2>&1 | tr '\r' '\n' |

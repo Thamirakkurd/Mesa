@@ -7,8 +7,12 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+_bob_version_override="${BOB_VERSION:-}"
+_bob_commit_override="${BOB_COMMIT:-}"
 # shellcheck source=bob-pins.env
 source "$root/scripts/bob-pins.env"
+BOB_VERSION="${_bob_version_override:-$BOB_VERSION}"
+BOB_COMMIT="${_bob_commit_override:-$BOB_COMMIT}"
 mkdir -p "${1:?usage: build-bob.sh OUT_DIR}"
 out="$(cd "$1" && pwd)"
 

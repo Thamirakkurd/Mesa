@@ -1765,6 +1765,7 @@ fn draft_ui_frames_round_trip() {
 fn programs_keep_their_shape() {
     for op in [
         ProgramsOp::Look,
+        ProgramsOp::CheckUpdates,
         ProgramsOp::Find("maps".to_owned()),
         ProgramsOp::Install("blender".to_owned()),
         ProgramsOp::Remove("blender".to_owned()),

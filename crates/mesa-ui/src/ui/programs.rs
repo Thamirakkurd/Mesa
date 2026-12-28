@@ -107,9 +107,18 @@ pub fn ProgramsPage(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
     rsx! {
         div { class: "page programs-page",
             div { class: "programs-top",
-                strong { "{title}" }
-                if all.free_bytes > 0 {
-                    span { "{plain_size(all.free_bytes)} are free on the phone" }
+                div { class: "programs-top-text",
+                    strong { "{title}" }
+                    if all.free_bytes > 0 {
+                        span { "{plain_size(all.free_bytes)} are free on the phone" }
+                    }
+                }
+                button {
+                    class: "btn program-check",
+                    r#type: "button",
+                    disabled: all.checking,
+                    onclick: move |_| ask(ProgramsOp::CheckUpdates),
+                    if all.checking { "Checking…" } else { "Check updates" }
                 }
             }
             input {

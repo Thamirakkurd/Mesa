@@ -4,12 +4,17 @@
 # others. `apt.sh` reads this file.
 
 bob_package() {
-    local version=1.3.1
-    local from="https://github.com/Thamirakkurd/Mesa/releases/download/bob-v${version}"
-    local name=bob-linux-arm64 at=/var/cache/mesa-bob
+    local repo="https://github.com/Thamirakkurd/Mesa"
+    local version from name=bob-linux-arm64 at=/var/cache/mesa-bob
     install curl ca-certificates > /dev/null 2>&1
+    version=$(curl -fsSL --retry 3 "$repo.git/info/refs?service=git-upload-pack" |
+        tr '\0\r' '\n\n' |
+        sed -n 's#.* refs/tags/bob-v\([0-9][0-9]*\(\.[0-9][0-9]*\)*\)$#\1#p' |
+        sort -V | tail -n 1)
+    [[ $version =~ ^[0-9]+(\.[0-9]+)*$ ]] || fail "Bob could not be downloaded. Is the phone online?"
+    from="$repo/releases/download/bob-v${version}"
     PACKAGE=$at.deb
-    [ "$(dpkg-query -W -f='${Version}' mesa-bob 2> /dev/null)" != "$version" ] || { PACKAGE=mesa-bob; return; }
+    [ "$(dpkg-query -W -f='${Status} ${Version}' mesa-bob 2> /dev/null)" != "install ok installed $version" ] || { PACKAGE=mesa-bob; return; }
     rm -rf "$at" && mkdir -p "$at/DEBIAN" "$at/usr/bin"
     # apt says how far a download is in these words, and Mesa knows them.
     curl -fL --retry 3 -# -o "$at/usr/bin/bob" "$from/$name" 2>&1 | tr '\r' '\n' |

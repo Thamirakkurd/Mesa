@@ -1,15 +1,30 @@
 /* Linux programs: the page, the sheet of one, and the pop-up when an AI needs one. */
 .programs-top {
-  display: grid;
-  gap: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   margin: 4px 8px 14px;
   color: var(--soft);
   font: var(--t-sub);
 }
 
+.programs-top-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
 .programs-top strong {
   color: var(--on);
   font: var(--t-title);
+}
+
+.program-check {
+  flex: none;
+  min-height: 36px;
+  padding: 0 14px;
+  font-size: 13px;
 }
 
 .programs-page .kit-row-sub {

@@ -12,7 +12,15 @@ on:
       - 'scripts/bob-pins.env'
       - 'scripts/build-bob.sh'
       - '.github/workflows/bob.yml'
+  schedule:
+    # Check daily for new upstream bndrwe/bob releases so Mesa Programs sees them automatically.
+    - cron: '0 6 * * *'
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Upstream bndrwe/bob version (e.g. 1.3.3), or "latest" for newest release, or empty for bob-pins.env'
+        required: false
+        default: 'latest'
 
 permissions:
   contents: write
@@ -25,14 +33,62 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Resolve target Bob version
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          source scripts/bob-pins.env
+          version="$BOB_VERSION"
+          commit="$BOB_COMMIT"
+          if [[ "$EVENT_NAME" == "schedule" ]] || [[ "$EVENT_NAME" == "workflow_dispatch" && -n "$INPUT_VERSION" ]]; then
+            if [[ "$EVENT_NAME" == "schedule" || "$INPUT_VERSION" == "latest" ]]; then
+              url="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "${BOB_REPO}/releases/latest")"
+              tag="${url##*/}"
+              version="${tag#v}"
+            else
+              version="${INPUT_VERSION#v}"
+              tag="v${version}"
+            fi
+            [[ "$version" =~ ^[0-9]+(\.[0-9]+)*$ ]] || { echo "ERROR: invalid version '$version'" >&2; exit 1; }
+            # Resolve the tag to its underlying commit SHA (handle annotated tags via ^{}).
+            commit="$(git ls-remote "$BOB_REPO" "refs/tags/${tag}^{}" | awk '{print $1}')"
+            if [[ -z "$commit" ]]; then
+              commit="$(git ls-remote "$BOB_REPO" "refs/tags/${tag}" | awk '{print $1}')"
+            fi
+            [[ -n "$commit" ]] || { echo "ERROR: could not resolve tag $tag in $BOB_REPO" >&2; exit 1; }
+          fi
+          tag="bob-v${version}"
+          skip="false"
+          if [[ "$EVENT_NAME" == "schedule" ]] && gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists; nothing to build."
+            skip="true"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+
       - name: Build and verify bob-linux-arm64
+        if: steps.resolve.outputs.skip != 'true'
+        env:
+          BOB_VERSION: ${{ steps.resolve.outputs.version }}
+          BOB_COMMIT: ${{ steps.resolve.outputs.commit }}
         run: bash scripts/build-bob.sh dist-bob
 
       - name: Publish non-latest bob release asset
+        if: steps.resolve.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          BOB_VERSION: ${{ steps.resolve.outputs.version }}
+          BOB_COMMIT: ${{ steps.resolve.outputs.commit }}
         run: |
           source scripts/bob-pins.env
+          BOB_VERSION="${{ steps.resolve.outputs.version }}"
+          BOB_COMMIT="${{ steps.resolve.outputs.commit }}"
           tag="bob-v${BOB_VERSION}"
           assets=(dist-bob/bob-linux-arm64 dist-bob/SHA256SUMS.txt dist-bob/bob-LICENSE.txt)
           notes="Static ARM64 Linux build of Bob ${BOB_VERSION} (${BOB_REPO}, commit ${BOB_COMMIT}, MIT) for on-demand installation via Mesa Programs."

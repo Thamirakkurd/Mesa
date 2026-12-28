@@ -189,38 +189,140 @@ pub fn is_there(data: &Path, command: &str) -> bool {
     is_name && places.iter().any(is_in)
 }
 
-/// The newest versions of these packages that Debian has, and those of the makers.
-pub async fn newest(packages: &[String]) -> Result<HashMap<String, String>, reqwest::Error> {
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(30));
-    let client = client.build()?;
-    let query = [
-        ("package", packages.join(" ")),
-        ("s", "unstable".to_owned()),
-        ("a", "arm64,all".to_owned()),
-        ("f", "json".to_owned()),
-    ];
-    let answer = client.get(MADISON).query(&query).send().await?;
-    let mut found = read_madison(&answer.error_for_status()?.json().await?);
-    for (package, page) in catalog::MAKERS {
-        let answer = client.head(page).send().await;
-        match answer.map(|answer| version_in(answer.url().path())) {
-            Ok(Some(version)) => {
-                found.insert(package.to_owned(), version);
+/// The newest versions of these packages that Debian has, those of external makers,
+/// and Mesa's own tagged releases (`mesa-bob`, `mesa-turnip`).
+///
+/// Each source is queried independently so an outage in one (e.g. Debian Madison) never hides
+/// updates from the others.
+pub async fn newest(packages: &[String]) -> Result<HashMap<String, String>, String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .user_agent("Mesa-Android")
+        .build()
+        .map_err(|err| err.to_string())?;
+    let mut found = HashMap::new();
+    let mut any_ok = false;
+    let mut last_err: Option<String> = None;
+
+    let debian_packages: Vec<&str> = packages
+        .iter()
+        .map(String::as_str)
+        .filter(|pkg| {
+            *pkg != shape::COMMAND
+                && !catalog::MAKERS.iter().any(|(name, _)| name == pkg)
+                && !catalog::MESA_PACKAGES.iter().any(|(name, _)| name == pkg)
+        })
+        .collect();
+    if !debian_packages.is_empty() {
+        let query = [
+            ("package", debian_packages.join(" ")),
+            ("s", "unstable".to_owned()),
+            ("a", "arm64,all".to_owned()),
+            ("f", "json".to_owned()),
+        ];
+        match async {
+            let answer = client.get(MADISON).query(&query).send().await?;
+            answer.error_for_status()?.json::<serde_json::Value>().await
+        }
+        .await
+        {
+            Ok(json) => {
+                found.extend(read_madison(&json));
+                any_ok = true;
             }
-            Ok(None) => log::warn!("{page} leads to no version"),
-            Err(err) => log::warn!("{package}: {err}"),
+            Err(err) => {
+                log::warn!("Debian madison: {err}");
+                last_err = Some(err.to_string());
+            }
         }
     }
-    Ok(found)
+
+    for (package, page) in catalog::MAKERS {
+        let answer = client.head(page).send().await;
+        match answer {
+            Ok(answer) => {
+                any_ok = true;
+                match version_in(answer.url().path()) {
+                    Some(version) => {
+                        found.insert(package.to_owned(), version);
+                    }
+                    None => log::warn!("{page} leads to no version"),
+                }
+            }
+            Err(err) => {
+                log::warn!("{package}: {err}");
+                last_err = Some(err.to_string());
+            }
+        }
+    }
+
+    match async {
+        let answer = client.get(catalog::MESA_REFS).send().await?;
+        answer.error_for_status()?.bytes().await
+    }
+    .await
+    {
+        Ok(body) => {
+            found.extend(versions_from_refs(&body, &catalog::MESA_PACKAGES));
+            any_ok = true;
+        }
+        Err(err) => {
+            log::warn!("Mesa release tags: {err}");
+            last_err = Some(err.to_string());
+        }
+    }
+
+    if any_ok {
+        Ok(found)
+    } else {
+        Err(last_err.unwrap_or_else(|| "Could not check for updates".to_owned()))
+    }
 }
 
 /// `/godotengine/godot-builds/releases/tag/4.8-stable` is 4.8.
 pub(super) fn version_in(path: &str) -> Option<String> {
     let version = path.rsplit('/').next()?.strip_suffix("-stable")?;
-    let is_version = version
-        .bytes()
-        .all(|byte| byte.is_ascii_digit() || byte == b'.');
-    (is_version && !version.is_empty()).then(|| version.to_owned())
+    is_plain_version(version).then(|| version.to_owned())
+}
+
+/// Extract the highest version tag for each `(package, tag_prefix)` from git smart-HTTP
+/// `info/refs?service=git-upload-pack` output (ignoring peeled `^{}` refs and pre-releases).
+pub(super) fn versions_from_refs(
+    refs_body: &[u8],
+    packages: &[(&str, &str)],
+) -> HashMap<String, String> {
+    let mut found: HashMap<String, String> = HashMap::new();
+    let text = String::from_utf8_lossy(refs_body);
+    for line in text.split(['\n', '\r', '\0']) {
+        let Some((_, tag)) = line.split_once(" refs/tags/") else {
+            continue;
+        };
+        if tag.ends_with("^{}") {
+            continue;
+        }
+        for (package, prefix) in packages {
+            let Some(version) = tag.strip_prefix(prefix) else {
+                continue;
+            };
+            if !is_plain_version(version) {
+                continue;
+            }
+            let replace = found.get(*package).is_none_or(|prev| {
+                mesa_proto::compare_versions(version, prev) == std::cmp::Ordering::Greater
+            });
+            if replace {
+                found.insert((*package).to_owned(), version.to_owned());
+            }
+        }
+    }
+    found
+}
+
+fn is_plain_version(version: &str) -> bool {
+    !version.is_empty()
+        && version
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 /// `[{"blender": {"unstable": {"5.3.1+dfsg-1": {…}}}}]`
@@ -233,8 +335,12 @@ pub(super) fn read_madison(answer: &serde_json::Value) -> HashMap<String, String
             .into_iter()
             .flat_map(|all| all.values());
         let versions = versions.filter_map(|release| release.as_object());
-        // Debian names the older one first when an update is just coming in.
-        if let Some(version) = versions.flat_map(|release| release.keys()).last() {
+        // Pick the highest version numerically (`serde_json::Map` keys are sorted alphabetically,
+        // so `"9.1-1"` would otherwise beat `"10.0-1"`).
+        let highest = versions
+            .flat_map(|release| release.keys())
+            .max_by(|a, b| mesa_proto::compare_versions(short(a), short(b)).then_with(|| a.cmp(b)));
+        if let Some(version) = highest {
             found.insert(package.clone(), version.clone());
         }
     }

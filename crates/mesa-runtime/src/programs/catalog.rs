@@ -263,6 +263,15 @@ pub const MAKERS: [(&str, &str); 1] = [(
     "https://github.com/godotengine/godot-builds/releases/latest",
 )];
 
+/// Git smart-HTTP ref advertisement for Mesa's own repository: returns every release tag in one
+/// fast request without hitting the unauthenticated GitHub REST API rate limit.
+pub const MESA_REFS: &str =
+    "https://github.com/Thamirakkurd/Mesa.git/info/refs?service=git-upload-pack";
+
+/// Programs built by Mesa's CI and published as non-latest tagged GitHub Releases
+/// (`bob-v<version>`, `turnip-v<version>`).
+pub const MESA_PACKAGES: [(&str, &str); 2] = [("mesa-bob", "bob-v"), ("mesa-turnip", "turnip-v")];
+
 impl Entry {
     pub fn program(&self) -> Program {
         Program {

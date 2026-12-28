@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde_json::json;
 
-use super::debian::{read_madison, read_status, version_in};
+use super::debian::{read_madison, read_status, version_in, versions_from_refs};
 use super::runner::{parent, project_of, workspace_of};
 use super::work::read_line;
 use super::*;
@@ -94,11 +94,13 @@ fn what_debian_says_about_its_packages() {
 
     let answer = json!([
         { "blender": { "unstable": { "5.3.0-1": {}, "5.3.1+dfsg-1": {} } } },
-        { "krita": { "unstable": { "1:5.3.5+dfsg-1": {} } } }
+        { "krita": { "unstable": { "1:5.3.5+dfsg-1": {} } } },
+        { "kicad": { "unstable": { "9.0.1-1": {}, "10.0.9+dfsg-1": {} } } }
     ]);
     let newest = read_madison(&answer);
     assert_eq!(newest["krita"], "1:5.3.5+dfsg-1");
     assert_eq!(newest["blender"], "5.3.1+dfsg-1");
+    assert_eq!(newest["kicad"], "10.0.9+dfsg-1");
     assert!(read_madison(&json!({})).is_empty());
     let page = "/godotengine/godot-builds/releases/tag/4.8.1-stable";
     assert_eq!(version_in(page).as_deref(), Some("4.8.1"));
@@ -106,10 +108,32 @@ fn what_debian_says_about_its_packages() {
         "/a/releases/latest",
         "/a/tag/4.9-beta2",
         "/a/tag/-stable",
+        "/a/tag/4.8.-stable",
         "",
     ] {
         assert_eq!(version_in(odd), None, "{odd}");
     }
+
+    let refs = b"001e# service=git-upload-pack\n\
+                 00000090aaaa refs/tags/bob-v1.3.1\0symref=HEAD:refs/heads/main\n\
+                 003fbbbb refs/tags/bob-v1.3.1^{}\n\
+                 003fcccc refs/tags/bob-v1.3.9\n\
+                 0040dddd refs/tags/bob-v1.3.10\n\
+                 0044eeee refs/tags/bob-v1.4.0-rc1\n\
+                 0042ffff refs/tags/turnip-v26.3.3\n\
+                 00421111 refs/tags/turnip-v26.3.10\n\
+                 00422222 refs/tags/turnip-v26.3.9\n\
+                 00383333 refs/tags/v9.10\n";
+    let mesa_tags = versions_from_refs(refs, &catalog::MESA_PACKAGES);
+    assert_eq!(
+        mesa_tags.get("mesa-bob").map(String::as_str),
+        Some("1.3.10")
+    );
+    assert_eq!(
+        mesa_tags.get("mesa-turnip").map(String::as_str),
+        Some("26.3.10")
+    );
+    assert_eq!(mesa_tags.len(), 2);
 }
 
 #[test]

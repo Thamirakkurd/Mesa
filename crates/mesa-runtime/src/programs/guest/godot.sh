@@ -12,7 +12,7 @@ godot_package() {
     tag=${tag##*/} version=${tag%-stable}
     [[ $version =~ ^[0-9.]+$ ]] || fail "Godot could not be downloaded. Is the phone online?"
     PACKAGE=$at.deb
-    [ "$(dpkg-query -W -f='${Version}' mesa-godot 2> /dev/null)" != "$version" ] || { PACKAGE=mesa-godot; return; }
+    [ "$(dpkg-query -W -f='${Status} ${Version}' mesa-godot 2> /dev/null)" != "install ok installed $version" ] || { PACKAGE=mesa-godot; return; }
     name=Godot_v${tag}_linux.arm64
     rm -rf "$at" && mkdir -p "$at/DEBIAN" "$at/usr/bin"
     # apt says how far a download is in these words, and Mesa knows them.
