@@ -6,7 +6,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use mesa_proto::{made_kind, Assets, ClientBody, DaemonBody, MadePiece};
+use mesa_proto::{made_kind, Assets, ClientBody, DaemonBody, MadePiece, SENT};
 
 use super::Session;
 use crate::pilot::paths::{guest_to_host, verify_confined};
@@ -30,7 +30,19 @@ impl Session {
     pub(super) async fn on_made_command(&mut self, body: ClientBody) {
         match body {
             ClientBody::ReadMade { path, at, known } => {
-                let file = self.made_file(&path).await.map(|file| file.host);
+                let cached = self
+                    .sent_read
+                    .as_ref()
+                    .filter(|(key, _)| at > 0 && key == &path);
+                let file = if let Some((_, host)) = cached {
+                    Some(host.clone())
+                } else {
+                    let host = self.made_file(&path).await.map(|file| file.host);
+                    if path.starts_with(SENT) {
+                        self.sent_read = host.clone().map(|host| (path.clone(), host));
+                    }
+                    host
+                };
                 let read = move || {
                     let piece = file.and_then(|file| read_piece(&file, at, known).ok());
                     MadePiece {
@@ -81,12 +93,28 @@ impl Session {
     /// The file at `path`, which counts from the open project unless it begins with `/`. Only
     /// the workspace and Ubuntu's own folders are looked at, never what Mesa keeps for itself.
     pub(super) async fn made_file(&self, path: &str) -> Option<MadeFile> {
+        if let Some(sent) = path.strip_prefix(SENT) {
+            return self.sent_file(sent).await;
+        }
         let project = self.active_project_dir().await;
         let guest = guest_path(path, project.as_deref());
         let host = guest_to_host(self.shared.data_dir(), &guest).ok()?;
         verify_confined(self.shared.data_dir(), &host).ok()?;
         let name = host.file_name()?.to_string_lossy().into_owned();
         host.is_file().then_some(MadeFile { host, guest, name })
+    }
+
+    /// The file that went with a message, from `chat/id/name`.
+    async fn sent_file(&self, sent: &str) -> Option<MadeFile> {
+        let mut parts = sent.splitn(3, '/');
+        let (session_id, id) = (parts.next()?, parts.next()?);
+        let file = self.find_file(session_id, id).await?;
+        let host = PathBuf::from(file.local_path);
+        host.is_file().then_some(MadeFile {
+            host,
+            guest: file.guest_path,
+            name: file.name,
+        })
     }
 }
 

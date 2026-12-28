@@ -143,3 +143,30 @@ test('A chat behind another tab stays finished, and the page above it takes the 
   files.className = 'files-pane hidden';
   check(getComputedStyle(files).display === 'none', 'a small page is not hidden');
 }));
+
+test('Zoom uses a bounded canvas, then restores detail for the visible part', () => inChrome({
+  scripts: ['mesa-motion.js'],
+  body: '<section id="view" class="picture-view"><img class="picture"><button class="away picture-btn"></button></section>'
+}, async () => {
+  const view = document.getElementById('view');
+  const original = document.createElement('canvas');
+  original.width = 2400;
+  original.height = 1200;
+  original.getContext('2d').fillRect(0, 0, 2400, 1200);
+  view.querySelector('img').src = original.toDataURL();
+  mesaPicture('view');
+  const layer = await until(() => view.querySelector('canvas.picture'), 'photo layer');
+  check(layer.width < original.width, 'full picture painted at once');
+  const send = (type, id, x) => view.dispatchEvent(new PointerEvent(type,
+    { bubbles: true, pointerId: id, clientX: x, clientY: 200 }));
+  send('pointerdown', 1, 150);
+  send('pointerdown', 2, 250);
+  send('pointermove', 1, 0);
+  send('pointermove', 2, 400);
+  send('pointerup', 1, 0);
+  send('pointerup', 2, 400);
+  const detail = await until(() => view.querySelector('canvas.picture-detail'), 'sharp crop');
+  check(detail.width <= view.clientWidth + 2, 'crop includes offscreen pixels');
+  send('pointerdown', 3, 200);
+  check(!detail.isConnected, 'old crop stayed over moving picture');
+}));

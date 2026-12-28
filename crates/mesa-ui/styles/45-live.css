@@ -371,7 +371,8 @@
 }
 
 /* A longer video waits for a tap. */
-.made.long::after {
+.made.long::after,
+.sent-video[data-file]::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -382,6 +383,20 @@
   background: rgb(20 22 26 / 0.62)
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M9 6.5v11l9-5.5z' fill='%23fff' stroke='%23fff' stroke-width='1.6' stroke-linejoin='round'/%3E%3C/svg%3E")
     center / 36px no-repeat;
+}
+
+.sent-video .sent-file {
+  min-height: 80px;
+  padding-left: 84px;
+}
+
+.sent-video:has(.sent-file)::after {
+  margin-left: 8px;
+}
+
+/* It is on its way from the engine. */
+.sent-video.comes::after {
+  animation: breathe 1s ease-in-out infinite alternate;
 }
 
 /* ---- a picture of the chat over the whole screen ---- */
@@ -415,6 +430,12 @@
   object-fit: contain;
   user-select: none;
   animation: rise 0.42s var(--spring);
+}
+
+/* The part of a zoomed photo that is on the screen, with every point it has. */
+.picture-detail {
+  position: absolute;
+  pointer-events: none;
 }
 
 .picture-btn {

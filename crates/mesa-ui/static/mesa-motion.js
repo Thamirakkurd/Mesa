@@ -396,12 +396,61 @@
   var TWICE_MS = 280;
   // The view has faded in by then, and its spring has come to rest.
   var OPENED_MS = 480;
+  // The finished picture has at most so many points for each one of the screen, and in all. More
+  // of them would flicker while the whole picture is shown, and fill the memory.
+  var FINE = 2;
+  var MOST_POINTS = 8e6;
+  var MOST_SIDE = 4096;
+  var DETAIL_MS = 260;
+
+  // The chat is drawn again before the finger that closes the view has left the glass.
+  document.addEventListener('pointerdown', function (event) {
+    var away = event.target.closest && event.target.closest('.picture-view .away');
+    if (away) { delete away.closest('.picture-view').dataset.covers; }
+  }, true);
+
+  /* A browser paints a picture again for each new size, and for a large one that takes a tenth of
+     a second or more. A finished one is with the graphics chip already, which only moves it.
+     `share` tells how many of the picture's own points it has. */
+  function finish(picture, view) {
+    var wide = picture.naturalWidth;
+    var high = picture.naturalHeight;
+    var fits = Math.min(view.clientWidth / wide, view.clientHeight / high);
+    var share = Math.min(1, fits * window.devicePixelRatio * FINE,
+      Math.sqrt(MOST_POINTS / (wide * high)), MOST_SIDE / Math.max(wide, high));
+    return fetch(picture.currentSrc).then(function (answer) { return answer.blob(); }).then(function (file) {
+      // Leave animated and vector formats to the browser.
+      if (!/^image\/(jpeg|png|bmp)$/.test(file.type)) { throw new Error(file.type); }
+      return part(file, 0, 0, wide, high, share).then(function (canvas) {
+        canvas.className = 'picture';
+        canvas.style.willChange = 'transform';
+        return { canvas: canvas, file: file, share: share, wide: wide, high: high };
+      });
+    });
+  }
+  function part(file, x, y, wide, high, share) {
+    return window.createImageBitmap(file, x, y, wide, high, {
+      resizeWidth: Math.max(1, Math.round(wide * share)),
+      resizeHeight: Math.max(1, Math.round(high * share)),
+      resizeQuality: share < 1 ? 'high' : 'pixelated'
+    }).then(function (points) {
+      var canvas = document.createElement('canvas');
+      canvas.width = points.width;
+      canvas.height = points.height;
+      canvas.getContext('bitmaprenderer').transferFromImageBitmap(points);
+      return canvas;
+    });
+  }
 
   window.mesaPicture = function (id) {
     var view = document.getElementById(id);
     var picture = view && view.querySelector('.picture');
     if (!picture || view.dataset.ready) { return; }
     view.dataset.ready = '1';
+    var source = picture;
+    var done = null;
+    var detail = null;
+    var looks = 0;
     var fingers = new Map();
     var at = { x: 0, y: 0, zoom: 1 };
     var before = null;
@@ -413,16 +462,19 @@
     // How large it was when it was painted last.
     var painted = 1;
 
-    // While it moves, the graphics chip moves a finished picture. Painting a large photo again
-    // for each step of a finger took a quarter of a second. It is painted sharp when it rests.
+    // Videos, and pictures that are not finished yet, are at least a layer of their own while they
+    // move. They are painted sharp when they rest.
     function hot() {
       window.clearTimeout(rests);
+      looks += 1;
+      if (detail) { detail.remove(); detail = null; }
       if (picture.style.willChange) { return; }
       picture.style.willChange = 'translate, scale';
       painted = at.zoom;
     }
     function cool() {
       window.clearTimeout(rests);
+      if (done) { rests = window.setTimeout(look, 350 + DETAIL_MS); return; }
       rests = window.setTimeout(function () {
         if (!fingers.size) { picture.style.willChange = ''; }
       }, 420);
@@ -431,14 +483,87 @@
     function cover() {
       if (opened && !gone) { view.dataset.covers = '1'; } else { delete view.dataset.covers; }
     }
-    window.setTimeout(function () { opened = true; cover(); }, OPENED_MS);
+    window.setTimeout(function () {
+      opened = true;
+      cover();
+      if (source instanceof HTMLImageElement && window.createImageBitmap && source.isConnected) {
+        source.addEventListener('load', develop);
+        if (source.complete && source.naturalWidth) { develop(); }
+      }
+    }, OPENED_MS);
+
+    // The finished picture takes the place of the other one, which has the same size and place.
+    function swap() {
+      hot();
+      var canvas = done.canvas;
+      canvas.style.animation = 'none';
+      canvas.setAttribute('aria-hidden', 'true');
+      source.after(canvas);
+      if (picture !== source) { picture.remove(); }
+      source.style.display = 'none';
+      picture = canvas;
+      show(false);
+      if (!fingers.size) { cool(); }
+    }
+    // First comes a small copy, then the picture itself: each one is finished.
+    function develop() {
+      if (!source.isConnected) { return; }
+      var from = source.currentSrc;
+      if (picture !== source) {
+        hot();
+        picture.remove();
+        done = null;
+        picture = source;
+        source.style.display = '';
+        source.style.animation = 'none';
+        show(false);
+      }
+      finish(source, view).then(function (made) {
+        if (source.currentSrc !== from || !source.isConnected) { return; }
+        done = made;
+        swap();
+      }).catch(function () { /* it stays as the browser paints it */ });
+    }
+    if (source instanceof HTMLImageElement && window.createImageBitmap) {
+      // The phone was turned.
+      new ResizeObserver(function () { if (detail) { hot(); cool(); } }).observe(view);
+    }
+
+    // A large photo has more points than the finished picture. While it rests, those of the part
+    // that is on the screen lie above it.
+    function look() {
+      if (!done || !picture.isConnected || fingers.size || at.zoom === 1) { return; }
+      var box = picture.getBoundingClientRect();
+      // The element can be larger than the picture in it.
+      var size = Math.min(box.width / done.wide, box.height / done.high);
+      var sharp = Math.min(1, size * window.devicePixelRatio);
+      if (sharp < done.share * 1.15) { return; }
+      var left = box.left + (box.width - done.wide * size) / 2;
+      var top = box.top + (box.height - done.high * size) / 2;
+      var x = Math.max(0, Math.floor(-left / size));
+      var y = Math.max(0, Math.floor(-top / size));
+      var wide = Math.min(done.wide, Math.ceil((view.clientWidth - left) / size)) - x;
+      var high = Math.min(done.high, Math.ceil((view.clientHeight - top) / size)) - y;
+      if (wide < 1 || high < 1) { return; }
+      var turn = looks += 1;
+      part(done.file, x, y, wide, high, sharp).then(function (canvas) {
+        if (turn !== looks || !picture.isConnected) { return; }
+        canvas.className = 'picture-detail';
+        canvas.style.left = left + x * size + 'px';
+        canvas.style.top = top + y * size + 'px';
+        canvas.style.width = wide * size + 'px';
+        canvas.style.height = high * size + 'px';
+        picture.after(canvas);
+        detail = canvas;
+      }).catch(function () { /* the finished picture is still there */ });
+    }
 
     function show(springs) {
       picture.style.transition = springs ? 'translate .35s var(--spring), scale .35s var(--spring)' : 'none';
       picture.style.translate = at.x + 'px ' + at.y + 'px';
       picture.style.scale = String(at.zoom);
       // Painted for six times its size, all of it at once would fill the memory.
-      if (!springs && painted > at.zoom * 1.6) {
+      if (!done && !springs && painted > at.zoom * 1.6) {
         picture.style.willChange = '';
         window.requestAnimationFrame(function () { if (fingers.size) { hot(); } });
       }

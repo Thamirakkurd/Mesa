@@ -38,6 +38,16 @@ const SHOWN: [(&str, &str, MadeKind); 19] = [
 /// The id of a picture that stands in the files of the phone, and not in a message.
 pub const MADE_ID: &str = "made:";
 
+/// The path of a file that went with a message begins with this. Its chat, its id and its name
+/// follow.
+pub const SENT: &str = "sent:";
+
+/// Where the page asks for a file that went with a message.
+pub fn sent_path(session_id: &str, id: &str, name: &str) -> String {
+    let name = name.rsplit('/').next().unwrap_or(name);
+    format!("{SENT}{session_id}/{id}/{name}")
+}
+
 /// One piece of a file. The page asks for the next one until it has `size` bytes.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MadePiece {

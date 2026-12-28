@@ -62,7 +62,8 @@
       var file = files.get(path);
       if (!file || !file.waits.length) { return; }
       if (!size) {
-        var wait = TRIES_MS[file.tries];
+        // What was sent is there at once, or not any more.
+        var wait = path.indexOf('sent:') === 0 ? 0 : TRIES_MS[file.tries];
         file.tries += 1;
         if (wait && !file.url) {
           window.setTimeout(function () { read(path, file); }, wait);
@@ -99,7 +100,7 @@
         });
         URL.revokeObjectURL(old);
       }
-      tidy();
+      tidy(path);
     },
     url: function (path) { return (files.get(path) || {}).url || ''; },
     // A 3D model that is on the page already, large.
@@ -111,12 +112,16 @@
   };
 
   // Those that nobody sees make room.
-  function tidy() {
+  function tidy(latest) {
     var bytes = 0;
     files.forEach(function (file) { bytes += file.size || 0; });
     files.forEach(function (file, path) {
       if (files.size <= MOST_FILES && bytes <= MOST_BYTES) { return; }
-      if (!file.url || file.waits.length || document.querySelector('[src="' + file.url + '"]')) { return; }
+      // The viewer mounts on the next render, after the file arrives.
+      if (path === latest) { return; }
+      // Idle sound rows can fetch their bytes again on tap.
+      var used = '[src="' + file.url + '"], .playing[data-sound="' + file.url + '"]';
+      if (!file.url || file.waits.length || document.querySelector(used)) { return; }
       URL.revokeObjectURL(file.url);
       files.delete(path);
       bytes -= file.size;
@@ -247,28 +252,58 @@
     if (/\.glb$/i.test(path)) { return 'model'; }
     return /\.(mp4|m4v|webm|mov)$/i.test(path) ? 'video' : '';
   }
+  // Once, although a file that is there already is looked at again.
+  function haveOnce(path, done) {
+    var called = false;
+    have(path, function (file) {
+      if (called) { return; }
+      called = true;
+      done(file);
+    });
+  }
   // Also for the list of files.
   window.mesaMade.open = function (path) {
     var kind = kindOf(path);
     if (!kind) { ask('open', path); return; }
-    var opened = false;
-    have(path, function (file) {
-      if (opened) { return; }
-      opened = true;
-      ask(file ? 'large' : 'open', path, kind);
-    });
+    haveOnce(path, function (file) { ask(file ? 'large' : 'open', path, kind); });
   };
+  // A video that was sent. It can be long, so one sees that it comes.
+  function openSent(card) {
+    var path = card.dataset.file;
+    if (card.classList.contains('comes')) { return; }
+    card.classList.add('comes');
+    haveOnce(path, function (file) {
+      card.classList.remove('comes');
+      if (card.isConnected) { ask(file ? 'large' : 'open', path, 'video'); }
+    });
+  }
+  var soundRequest = 0;
+  function play(card) {
+    var turn = ++soundRequest;
+    if (card.dataset.sound && card.dataset.sound === window.mesaMade.url(card.dataset.file)) {
+      window.mesaSound.toggle(card);
+      return;
+    }
+    haveOnce(card.dataset.file, function (file) {
+      if (turn !== soundRequest || !card.isConnected) { return; }
+      if (!file) { ask('open', card.dataset.file, 'sound'); return; }
+      fill(card, file);
+      window.mesaSound.toggle(card);
+    });
+  }
 
   // These taps belong to the file, and not to the message around it.
   document.addEventListener('click', function (event) {
     var target = event.target instanceof Element ? event.target : null;
-    var file = target && target.closest('.made, .file-link');
+    var file = target && target.closest('.made, .file-link, .sent-video[data-file]');
     var link = target && target.closest('a[href^="http://localhost"], a[href^="http://127.0.0.1"]');
     if (!file && !link) { return; }
     event.preventDefault();
     event.stopPropagation();
     if (file && file.dataset.kind === 'sound') {
-      window.mesaSound.toggle(file);
+      play(file);
+    } else if (file && file.classList.contains('sent-video')) {
+      openSent(file);
     } else if (file) {
       window.mesaMade.open(file.dataset.file);
     } else {

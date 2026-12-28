@@ -9,9 +9,9 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 use mesa_proto::{
-    auth_required_harness, live_title, own_words, AttachmentSummary, ClientBody, HarnessId,
-    HarnessOp, MessageRole, MessageStatus, OwnTask, ToolCallDelta, TurnCheckpointSummary,
-    AUTH_REQUIRED_PREFIX,
+    auth_required_harness, live_title, own_words, sent_path, AttachmentSummary, ClientBody,
+    HarnessId, HarnessOp, MessageRole, MessageStatus, OwnTask, ToolCallDelta,
+    TurnCheckpointSummary, AUTH_REQUIRED_PREFIX,
 };
 
 use crate::bridge;
@@ -234,24 +234,33 @@ fn UserBubble(
             if !files.is_empty() {
                 div { class: "msg-attachments n{count}",
                     for file in files.iter().cloned() {
-                        if file.thumbnail.is_empty() {
+                        if file.thumbnail.is_empty() && file.kind != "video" {
                             div { class: "sent-file",
                                 Icon { name: IconName::File, size: 18 }
                                 span { class: "att-ext", "{crate::ui::chat::composer::file_type(&file.name)}" }
                                 span { class: "att-name", "{file.name}" }
                             }
                         } else if file.kind == "video" {
-                            div { class: "sent-video",
-                                img {
-                                    class: "sent-img",
-                                    alt: "{file.name}",
-                                    src: "data:image/jpeg;base64,{file.thumbnail}",
-                                }
-                                span { class: "att-badge",
-                                    if file.detail.is_empty() {
-                                        "Video"
-                                    } else {
-                                        "{file.detail}"
+                            // `mesa-made.js` plays it when it is tapped.
+                            div {
+                                class: "sent-video",
+                                role: "button",
+                                aria_label: "Play {file.name}",
+                                "data-file": sent_path(&view.msg.session_id, &file.id, &file.name),
+                                if file.thumbnail.is_empty() {
+                                    span { class: "sent-file", span { class: "att-name", "{file.name}" } }
+                                } else {
+                                    img {
+                                        class: "sent-img",
+                                        alt: "{file.name}",
+                                        src: "data:image/jpeg;base64,{file.thumbnail}",
+                                    }
+                                    span { class: "att-badge",
+                                        if file.detail.is_empty() {
+                                            "Video"
+                                        } else {
+                                            "{file.detail}"
+                                        }
                                     }
                                 }
                             }

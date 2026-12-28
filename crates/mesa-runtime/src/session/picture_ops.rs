@@ -91,7 +91,7 @@ impl Session {
     }
 
     /// The attached or sent file with this id.
-    async fn find_file(&self, session_id: &str, id: &str) -> Option<StagedAttachment> {
+    pub(super) async fn find_file(&self, session_id: &str, id: &str) -> Option<StagedAttachment> {
         if let Some(file) = self.attachments.iter().find(|file| file.id == id) {
             return Some(file.clone());
         }

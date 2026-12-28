@@ -236,6 +236,8 @@ pub struct Session {
     agy_one_prompt: bool,
     /// Staged attachment chips shared by the composer and the next turn.
     attachments: Vec<StagedAttachment>,
+    // Avoid loading the whole chat for each 512 KiB piece of a sent video.
+    sent_read: Option<(String, std::path::PathBuf)>,
     /// Attachment folder name for a chat that does not exist yet.
     draft_key: String,
     /// Attachments consumed by the next `GenerationRequest`.
@@ -1007,6 +1009,7 @@ impl Session {
             agy_one_prompt: false,
             attachments: Vec::new(),
             draft_key: mesa_core::new_id("draft"),
+            sent_read: None,
             pending_turn_attachments: Vec::new(),
             pending_pick: None,
             next_queue_id: 0,

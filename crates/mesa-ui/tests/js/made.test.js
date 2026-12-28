@@ -53,3 +53,39 @@ test('A picture comes in pieces, shows once, and opens large', () => inChrome({
   const lost = await until(() => document.querySelector('.made.gone'), 'the lost one');
   check(lost.textContent.trim() === 'Lost', lost.outerHTML);
 }));
+
+test('A sent video loads once on tap, even without an extension', () => inChrome({
+  scripts: ['mesa-made.js'],
+  before: 'window.told = []; window.onMesaMade = (...args) => told.push(args);',
+  body: '<div class="sent-video" data-file="sent:chat/id/clip"><span>clip</span></div>'
+}, async () => {
+  const card = document.querySelector('.sent-video');
+  check(!told.length, 'video loaded before tap');
+  card.firstChild.click();
+  card.click();
+  check(told.length === 1 && told[0].join() === 'read,sent:chat/id/clip,0 0', JSON.stringify(told));
+  mesaMade.take(card.dataset.file, 'video/mp4', 1, 1, 0, new Uint8Array([1]));
+  check(told[1].join() === 'large,sent:chat/id/clip,video', JSON.stringify(told));
+  check(!card.classList.contains('comes') && mesaMade.url(card.dataset.file), 'video still loading');
+}));
+
+test('A tap before a sound arrives plays it, and a second tap stops it', () => inChrome({
+  scripts: ['mesa-sound.js', 'mesa-made.js'],
+  before: `
+    window.told = [];
+    window.onMesaMade = (...args) => told.push(args);
+    HTMLMediaElement.prototype.play = function () {
+      window.started = this.src;
+      return Promise.resolve();
+    };`,
+  body: '<div class="asset"><span class="made" data-kind="sound" data-file="test.wav" data-sure="1"><span class="made-name">test</span></span></div>'
+}, async () => {
+  const card = document.querySelector('.made');
+  card.firstChild.click();
+  check(told[0].join() === 'read,test.wav,0 0', JSON.stringify(told));
+  mesaMade.take('test.wav', 'audio/wav', 1, 1, 0, new Uint8Array([0]));
+  check(window.started && started === mesaMade.url('test.wav'), 'tap lost during load');
+  check(card.classList.contains('playing'), 'no stop button');
+  card.querySelector('.sound-play').click();
+  check(!card.classList.contains('playing'), 'still playing');
+}));

@@ -115,8 +115,12 @@
     icon(card, STOP);
     player.src = card.dataset.sound;
     player.play().then(follow).catch(function (error) {
+      // Another one was tapped meanwhile.
+      if (error.name === 'AbortError') { return; }
       console.warn('sound:', error);
-      stop();
+      if (playing === card) { stop(); }
+      // Not every kind of sound can be played here. Another app may know it.
+      if (window.onMesaMade) { window.onMesaMade('open', card.dataset.file, 'sound'); }
     });
   }
 
