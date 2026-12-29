@@ -1,7 +1,9 @@
 //! How Mesa hears: one choice for the chat and the assistant, and what belongs to it.
 
 use dioxus::prelude::*;
-use mesa_proto::{ClientBody, VOICE_ENGINE_PHONE, VOICE_ENGINE_SPEECH, VOICE_ENGINE_WHISPER};
+use mesa_proto::{
+    ClientBody, VOICE_ENGINE_PHONE, VOICE_ENGINE_SPEECH, VOICE_ENGINE_TINYASR, VOICE_ENGINE_WHISPER,
+};
 
 use crate::bridge;
 use crate::model::AppModel;
@@ -13,14 +15,30 @@ use crate::ui::sheets::assistant_sheet::update_settings;
 pub fn voice_input_summary(app: &AppModel) -> String {
     let state = &app.assistant;
     let engine = match app.voice_engine.as_str() {
-        VOICE_ENGINE_WHISPER => "Whisper",
-        VOICE_ENGINE_PHONE if state.speech_npu && !state.npu_paused => "On this phone, on the NPU",
-        VOICE_ENGINE_PHONE => "On this phone",
-        _ => "Android Speech",
+        VOICE_ENGINE_WHISPER => "Whisper".to_owned(),
+        VOICE_ENGINE_TINYASR => match app.voice_tinyasr_lang.trim() {
+            "" | "auto" if !app.voice_tinyasr_model.is_empty() => {
+                format!(
+                    "TinyASR · {}",
+                    app.voice_tinyasr_model.trim_end_matches(".tzf")
+                )
+            }
+            "" | "auto" => "TinyASR".to_owned(),
+            lang => format!("TinyASR · {lang}"),
+        },
+        VOICE_ENGINE_PHONE if state.speech_npu && !state.npu_paused => {
+            "On this phone, on the NPU".to_owned()
+        }
+        VOICE_ENGINE_PHONE => "On this phone".to_owned(),
+        _ => "Android Speech".to_owned(),
     };
-    match state.voice_known && state.settings.only_my_voice {
+    let own = app.voice_engine != VOICE_ENGINE_WHISPER
+        && app.voice_engine != VOICE_ENGINE_TINYASR
+        && state.voice_known
+        && state.settings.only_my_voice;
+    match own {
         true => format!("{engine} · only my voice"),
-        false => engine.to_owned(),
+        false => engine,
     }
 }
 
@@ -35,6 +53,11 @@ pub fn VoiceInput(app: Signal<AppModel>) -> Element {
             VOICE_ENGINE_PHONE,
             "On this phone",
             "English · works offline · shows words while you speak",
+        ),
+        (
+            VOICE_ENGINE_TINYASR,
+            "TinyASR",
+            "75 languages · works offline · ~35 MB packs · shows words while you speak",
         ),
         (
             VOICE_ENGINE_SPEECH,
@@ -73,6 +96,10 @@ pub fn VoiceInput(app: Signal<AppModel>) -> Element {
                     "Android Speech cannot listen while another app is open. There, the assistant uses the model on this phone."
                 }
             }
+            if engine == VOICE_ENGINE_TINYASR {
+                FreeStorage { app }
+                TinyAsrModels { app }
+            }
             if engine == VOICE_ENGINE_WHISPER {
                 FreeStorage { app }
                 WhisperModels { app }
@@ -80,7 +107,11 @@ pub fn VoiceInput(app: Signal<AppModel>) -> Element {
             if phone || elsewhere {
                 PhoneSpeech { app }
             }
-            if state.speech_installed && state.lesson == 0 && engine != VOICE_ENGINE_WHISPER {
+            if state.speech_installed
+                && state.lesson == 0
+                && engine != VOICE_ENGINE_WHISPER
+                && engine != VOICE_ENGINE_TINYASR
+            {
                 FieldLabel { text: "Whom Mesa listens to".to_owned() }
                 Group {
                     OnlyMyVoice { app }
@@ -415,6 +446,258 @@ fn WhisperModels(app: Signal<AppModel>) -> Element {
                     }
                 },
                 "Install custom STT model"
+            }
+        }
+    }
+}
+
+/// On-device TinyASR `.tzf` language packs and custom URL installer.
+#[component]
+fn TinyAsrModels(app: Signal<AppModel>) -> Element {
+    let installing = app.read().voice_tinyasr_installing;
+    let note = app.read().voice_tinyasr_note.clone();
+    let selected_model = app.read().voice_tinyasr_model.clone();
+    let selected_lang = app.read().voice_tinyasr_lang.clone();
+    let installed_models = app.read().voice_tinyasr_installed_models.clone();
+    let presets = [
+        ("ku", "ku.tzf", "Kurdish (Sorani & Kurmanji)", "~35 MB"),
+        (
+            "en-ru-uk",
+            "en-ru-uk.tzf",
+            "English / Russian / Ukrainian",
+            "~32 MB",
+        ),
+        (
+            "en-es-it-pt",
+            "en-es-it-pt.tzf",
+            "English / Spanish / Italian / Portuguese",
+            "~31 MB",
+        ),
+        ("ar", "ar.tzf", "Arabic", "~30 MB"),
+        ("fa", "fa.tzf", "Persian (Farsi)", "~34 MB"),
+        ("fr-de", "fr-de.tzf", "French / German", "~31 MB"),
+        ("tr-az", "tr-az.tzf", "Turkish / Azerbaijani", "~30 MB"),
+        (
+            "hi-mr-ur",
+            "hi-mr-ur.tzf",
+            "Hindi / Marathi / Urdu",
+            "~30 MB",
+        ),
+        ("zh", "zh.tzf", "Chinese", "~36 MB"),
+        ("ja", "ja.tzf", "Japanese", "~37 MB"),
+        ("ko", "ko.tzf", "Korean", "~36 MB"),
+    ];
+    let mut custom_url = use_signal(String::new);
+    let active_langs: Vec<String> = installed_models
+        .iter()
+        .find(|(name, _)| name == &selected_model)
+        .map(|(_, langs)| langs.clone())
+        .unwrap_or_default();
+    let custom_installed: Vec<(String, Vec<String>)> = installed_models
+        .iter()
+        .filter(|(name, _)| !presets.iter().any(|(_, file, _, _)| *file == name))
+        .cloned()
+        .collect();
+    rsx! {
+        if installing && !note.is_empty() {
+            p { class: "menu-note", role: "status", "{note}" }
+        }
+        if active_langs.len() > 1 {
+            FieldLabel { text: "Language / script".to_owned() }
+            Group {
+                Row {
+                    label: "Auto (detect)".to_owned(),
+                    sub: format!("Automatically choose among {}", active_langs.join(", ")),
+                    end: if selected_lang.is_empty() || selected_lang.eq_ignore_ascii_case("auto") {
+                        RowEnd::Check
+                    } else {
+                        RowEnd::None
+                    },
+                    on_tap: move |_| {
+                        bridge::send_body(ClientBody::SetTinyAsrLang {
+                            lang: "auto".to_owned(),
+                        });
+                    },
+                }
+                for lang in active_langs {
+                    {
+                        let lang_pick = lang.clone();
+                        let is_active = selected_lang.eq_ignore_ascii_case(&lang);
+                        rsx! {
+                            Row {
+                                key: "tinyasr-lang-{lang}",
+                                label: lang.clone(),
+                                sub: if is_active {
+                                    "Fixed language · fastest".to_owned()
+                                } else {
+                                    "Tap to lock recognition to this language".to_owned()
+                                },
+                                end: if is_active { RowEnd::Check } else { RowEnd::None },
+                                on_tap: move |_| {
+                                    bridge::send_body(ClientBody::SetTinyAsrLang {
+                                        lang: lang_pick.clone(),
+                                    });
+                                },
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        FieldLabel { text: "TinyASR language packs".to_owned() }
+        Group {
+            for (id, filename, label, size) in presets {
+                {
+                    let installed_entry = installed_models
+                        .iter()
+                        .find(|(name, _)| name == filename);
+                    let id_install = id.to_owned();
+                    let file_pick = filename.to_owned();
+                    let file_del = filename.to_owned();
+                    let is_selected = selected_model == filename;
+                    if let Some((_, langs)) = installed_entry {
+                        let lang_info = if langs.is_empty() {
+                            size.to_owned()
+                        } else {
+                            langs.join(", ")
+                        };
+                        let sub = if is_selected {
+                            format!("{lang_info} · selected")
+                        } else {
+                            format!("{lang_info} · installed")
+                        };
+                        rsx! {
+                            div { key: "tinyasr-{id}", class: "voice-choice",
+                                Row {
+                                    label: label.to_owned(),
+                                    sub,
+                                    end: if is_selected { RowEnd::Check } else { RowEnd::None },
+                                    on_tap: move |_| {
+                                        bridge::send_body(ClientBody::SetTinyAsrModel {
+                                            model: file_pick.clone(),
+                                        });
+                                    },
+                                }
+                                div { class: "row",
+                                    button {
+                                        class: "btn ghost",
+                                        r#type: "button",
+                                        disabled: installing,
+                                        onclick: move |_| bridge::send_body(
+                                            ClientBody::DeleteTinyAsrModel {
+                                                model: file_del.clone(),
+                                            },
+                                        ),
+                                        "Remove"
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        let sub = format!("{size} to download · runs on this phone");
+                        let action = if installing { "…" } else { "Download" };
+                        rsx! {
+                            div { key: "tinyasr-{id}",
+                                ActionRow {
+                                    label: label,
+                                    sub: sub,
+                                    action: action,
+                                    disabled: installing,
+                                    on_tap: move |()| {
+                                        bridge::send_body(ClientBody::InstallTinyAsrModel {
+                                            model: id_install.clone(),
+                                        });
+                                    },
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for (custom, langs) in custom_installed {
+                {
+                    let file_pick = custom.clone();
+                    let file_del = custom.clone();
+                    let is_selected = selected_model == custom;
+                    let lang_info = if langs.is_empty() {
+                        "Custom TinyASR model".to_owned()
+                    } else {
+                        langs.join(", ")
+                    };
+                    let sub = if is_selected {
+                        format!("{lang_info} · active")
+                    } else {
+                        format!("{lang_info} · installed")
+                    };
+                    rsx! {
+                        div { key: "tinyasr-custom-{custom}", class: "voice-choice",
+                            Row {
+                                label: custom.clone(),
+                                sub,
+                                end: if is_selected { RowEnd::Check } else { RowEnd::None },
+                                on_tap: move |_| {
+                                    bridge::send_body(ClientBody::SetTinyAsrModel {
+                                        model: file_pick.clone(),
+                                    });
+                                },
+                            }
+                            div { class: "row",
+                                button {
+                                    class: "btn ghost",
+                                    r#type: "button",
+                                    disabled: installing,
+                                    onclick: move |_| bridge::send_body(
+                                        ClientBody::DeleteTinyAsrModel {
+                                            model: file_del.clone(),
+                                        },
+                                    ),
+                                    "Remove"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        p { class: "menu-note",
+            "Runs natively on your phone's CPU with no Ubuntu guest needed. Downloads Silero VAD (~2 MB) automatically once."
+        }
+        div { class: "row",
+            button {
+                class: "btn primary",
+                r#type: "button",
+                disabled: installing,
+                onclick: move |_| bridge::send_body(ClientBody::ImportTinyAsrModel),
+                if installing {
+                    "Importing…"
+                } else {
+                    "Import downloaded .tzf / .tzf.gz file"
+                }
+            }
+        }
+        div { class: "field",
+            label { r#for: "custom-tinyasr-url", "Custom TinyASR .tzf.gz or .tzf URL" }
+            input {
+                id: "custom-tinyasr-url",
+                r#type: "text",
+                value: "{custom_url}",
+                placeholder: "https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models/ku.tzf.gz",
+                oninput: move |e| custom_url.set(e.value()),
+            }
+        }
+        div { class: "row",
+            button {
+                class: "btn ghost",
+                r#type: "button",
+                disabled: installing || custom_url.read().trim().is_empty(),
+                onclick: move |_| {
+                    let url = custom_url.read().trim().to_owned();
+                    if !url.is_empty() {
+                        bridge::send_body(ClientBody::InstallTinyAsrCustomUrl { url });
+                        custom_url.set(String::new());
+                    }
+                },
+                "Install custom TinyASR model"
             }
         }
     }

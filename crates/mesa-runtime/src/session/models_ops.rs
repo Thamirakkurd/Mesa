@@ -239,6 +239,21 @@ impl Session {
             AuxEvent::VoiceWhisperDeleted(result) => {
                 self.on_whisper_deleted(result).await;
             }
+            AuxEvent::VoiceTinyAsrProbed {
+                available,
+                installed_models,
+            } => {
+                self.on_tinyasr_probed(available, installed_models).await;
+            }
+            AuxEvent::VoiceTinyAsrProgress(note) => {
+                self.on_tinyasr_progress(note).await;
+            }
+            AuxEvent::VoiceTinyAsrInstalled(result) => {
+                self.on_tinyasr_installed(result).await;
+            }
+            AuxEvent::VoiceTinyAsrDeleted(result) => {
+                self.on_tinyasr_deleted(result).await;
+            }
             AuxEvent::TtsProbed {
                 available,
                 installed_voices,

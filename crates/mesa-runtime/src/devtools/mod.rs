@@ -474,6 +474,13 @@ pub fn whisper_install_custom_url_script(url: &str) -> Result<(String, String), 
         return Err("URL must start with https://".to_owned());
     }
     let without_query = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+    let lower = without_query.to_ascii_lowercase();
+    if lower.ends_with(".tzf.gz") || lower.ends_with(".tzf") {
+        return Err(
+            "That is a TinyASR model (.tzf.gz). Switch Voice input to TinyASR and paste the URL there."
+                .to_owned(),
+        );
+    }
     let file = sanitize_whisper_filename(without_query)
         .ok_or_else(|| "URL must point to a .bin GGML model file".to_owned())?;
     let dest = format!("{WHISPER_MODELS_DIR}/{file}");

@@ -105,6 +105,7 @@ impl Session {
             serde_json::to_string(&self.voice.whisper_installed_models).unwrap_or_default();
         self.emit_setting_patch("voice_whisper_installed_models", installed_json)
             .await;
+        self.emit_tinyasr_settings().await;
         let tts_engine_json = serde_json::to_string(&self.voice.tts_engine).unwrap_or_default();
         self.emit_setting_patch("tts_engine", tts_engine_json).await;
         let tts_voice_json = serde_json::to_string(&self.voice.tts_voice).unwrap_or_default();
@@ -502,6 +503,12 @@ impl Session {
             | ClientBody::InstallWhisperModel { .. }
             | ClientBody::InstallWhisperCustomUrl { .. }
             | ClientBody::DeleteWhisperModel { .. }
+            | ClientBody::SetTinyAsrModel { .. }
+            | ClientBody::SetTinyAsrLang { .. }
+            | ClientBody::InstallTinyAsrModel { .. }
+            | ClientBody::InstallTinyAsrCustomUrl { .. }
+            | ClientBody::DeleteTinyAsrModel { .. }
+            | ClientBody::ImportTinyAsrModel
             | ClientBody::SetTtsEngine { .. }
             | ClientBody::SetTtsVoice { .. }
             | ClientBody::InstallTtsVoice { .. }

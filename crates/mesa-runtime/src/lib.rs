@@ -46,6 +46,7 @@ pub mod shell;
 pub mod site;
 pub mod skills;
 pub mod table;
+pub mod tinyasr;
 pub mod transport;
 pub mod tts;
 pub mod ubuntu;

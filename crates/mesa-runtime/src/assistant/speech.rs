@@ -452,6 +452,28 @@ pub struct Microphone {
     stop: CancellationToken,
 }
 
+/// Active live streaming recognizer fed 16 kHz PCM frames (Nemotron or TinyASR).
+pub enum LiveMic {
+    Nemotron(Microphone),
+    TinyAsr(crate::tinyasr::TinyAsrMic),
+}
+
+impl LiveMic {
+    pub fn feed(&self, pcm: Vec<u8>, guard: Guard) -> FeedOutcome {
+        match self {
+            Self::Nemotron(mic) => mic.feed(pcm, guard),
+            Self::TinyAsr(mic) => mic.feed(pcm, guard),
+        }
+    }
+
+    pub fn finish(&self) {
+        match self {
+            Self::Nemotron(mic) => mic.finish(),
+            Self::TinyAsr(mic) => mic.finish(),
+        }
+    }
+}
+
 impl Drop for Microphone {
     fn drop(&mut self) {
         self.stop.cancel();

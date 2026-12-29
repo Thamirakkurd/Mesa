@@ -207,7 +207,7 @@ pub struct AssistantActor {
     /// AudioRecord stays warm across turns and resumes Listening automatically
     /// after each task / TTS reply until muted or stopped.
     pub voice_continuous: bool,
-    pub speech: Option<crate::assistant::speech::Microphone>,
+    pub speech: Option<crate::assistant::speech::LiveMic>,
     pub speech_pool: crate::assistant::speech::SpeechPool,
     /// The owner is teaching Mesa a voice.
     pub lessons: Option<crate::assistant::speech::speaker::Lessons>,

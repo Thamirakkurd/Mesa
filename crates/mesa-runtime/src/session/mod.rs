@@ -344,6 +344,18 @@ struct VoiceState {
     whisper_model: String,
     /// Whisper model ids and custom filenames detected on disk in the guest.
     whisper_installed_models: Vec<String>,
+    /// Whether TinyASR has Silero VAD and at least one `.tzf` model installed.
+    tinyasr_available: bool,
+    /// Whether a TinyASR model download/unpack task is currently running.
+    tinyasr_installing: bool,
+    /// Live progress note during TinyASR model download/unpack.
+    tinyasr_note: String,
+    /// Selected TinyASR `.tzf` model filename, persisted under `voice_tinyasr_model`.
+    tinyasr_model: String,
+    /// Selected TinyASR language/script code (or `"auto"`), persisted under `voice_tinyasr_lang`.
+    tinyasr_lang: String,
+    /// Installed TinyASR `.tzf` files and their language codes.
+    tinyasr_installed_models: Vec<(String, Vec<String>)>,
     /// TTS engine (`"android"` default, `"neural"` opt-in).
     tts_engine: String,
     /// Selected Neural TTS voice id (Piper / Kokoro / custom folder).
@@ -380,6 +392,12 @@ impl Default for VoiceState {
             whisper_installing: false,
             whisper_model: "base".to_owned(),
             whisper_installed_models: Vec::new(),
+            tinyasr_available: false,
+            tinyasr_installing: false,
+            tinyasr_note: String::new(),
+            tinyasr_model: String::new(),
+            tinyasr_lang: "auto".to_owned(),
+            tinyasr_installed_models: Vec::new(),
             tts_engine: "android".to_owned(),
             tts_voice: "piper-en-amy".to_owned(),
             tts_neural_available: false,
@@ -685,6 +703,17 @@ pub(crate) enum AuxEvent {
     VoiceWhisperInstalled(Result<String, String>),
     /// Finished Whisper model deletion in the guest.
     VoiceWhisperDeleted(Result<String, String>),
+    /// On-device TinyASR models scan result.
+    VoiceTinyAsrProbed {
+        available: bool,
+        installed_models: Vec<(String, Vec<String>)>,
+    },
+    /// Live progress note during a TinyASR model download/unpack.
+    VoiceTinyAsrProgress(String),
+    /// Finished TinyASR model install (`Ok((filename, langs))` or error).
+    VoiceTinyAsrInstalled(Result<(String, Vec<String>), String>),
+    /// Finished TinyASR model deletion.
+    VoiceTinyAsrDeleted(Result<String, String>),
     /// Guest `sherpa-onnx` Neural TTS detection result.
     TtsProbed {
         available: bool,
@@ -1322,6 +1351,8 @@ impl Session {
         self.refresh_dev_tools().await;
         // The Whisper toggle exists only when the guest has `whisper-cli`.
         self.refresh_whisper_detection();
+        // Scan on-device TinyASR `.tzf` models.
+        self.refresh_tinyasr_detection();
         // Probe installed `sherpa-onnx` Neural TTS voices (Piper / Kokoro).
         self.refresh_tts_detection();
         // Shizuku may already be connected on a cold start; one background

@@ -56,6 +56,8 @@ pub struct Shared {
     local_llm: Arc<crate::local_llm::LocalLlmService>,
     /// Managed local `whisper-server` child (guest vroot, loopback only).
     whisper_server: Arc<crate::voice_server::WhisperServerService>,
+    /// Warm in-process cache for on-device TinyASR models.
+    tinyasr: Arc<crate::tinyasr::TinyAsrService>,
     /// Active Assistant run id (0 when idle). Lets JNI media callbacks reject
     /// stale PCM/frames immediately without queuing onto the control channel.
     assistant_run_id: AtomicU64,
@@ -117,6 +119,7 @@ impl Shared {
             needed: Mutex::new(Some(needed)),
             local_llm: Arc::new(crate::local_llm::LocalLlmService::new()),
             whisper_server,
+            tinyasr: Arc::new(crate::tinyasr::TinyAsrService::new()),
             assistant_run_id: AtomicU64::new(0),
             dictation_id: AtomicU64::new(0),
             transport,
@@ -169,6 +172,11 @@ impl Shared {
     /// Shared handle to the managed persistent `whisper-server` service.
     pub fn whisper_server(&self) -> Arc<crate::voice_server::WhisperServerService> {
         Arc::clone(&self.whisper_server)
+    }
+
+    /// Shared handle to the warm in-process TinyASR model cache.
+    pub fn tinyasr(&self) -> Arc<crate::tinyasr::TinyAsrService> {
+        Arc::clone(&self.tinyasr)
     }
 
     /// Shared handle to the built-in Kling AI consumer bridge state.

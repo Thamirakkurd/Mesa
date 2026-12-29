@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{AuxEvent, Session};
 use crate::assistant::packs;
-use crate::assistant::speech::{Guard, Microphone};
+use crate::assistant::speech::{Guard, LiveMic, Microphone};
 use crate::assistant::voice::is_filler;
 use crate::assistant::AssistantWorkerEvent as Event;
 
@@ -37,7 +37,7 @@ pub(super) struct Dictation {
     purpose: Purpose,
     cancel: CancellationToken,
     /// Once Android has really opened the microphone.
-    mic: Option<Microphone>,
+    mic: Option<LiveMic>,
     /// The engine is there, and not only the microphone.
     hears: bool,
     /// The sentences that are finished.
@@ -113,25 +113,45 @@ impl Session {
 
     /// What Android says about the microphone that was opened here.
     pub(super) async fn on_dictation_audio(&mut self, state: &str, message: &str) {
-        let Some(dictation) = self.voice.dictation.as_mut() else {
+        let Some((id, purpose, cancel, has_mic)) = self
+            .voice
+            .dictation
+            .as_ref()
+            .map(|d| (d.id, d.purpose, d.cancel.clone(), d.mic.is_some()))
+        else {
             return;
         };
         match state {
             "prepared" => self.ask_host("assistant_audio", "start_asr"),
-            "started" if dictation.mic.is_none() => {
-                dictation.mic = Some(Microphone::open(
-                    self.shared.data_dir().to_path_buf(),
-                    self.shared.transport.clone(),
-                    self.assistant.speech_pool.clone(),
-                    dictation.id,
-                    self.assistant_worker_tx.clone(),
-                    &dictation.cancel,
-                    !self.assistant.npu_paused,
-                ));
+            "started" if !has_mic => {
+                let use_tinyasr = purpose == Purpose::Chat && self.tinyasr_active();
+                let mic = if use_tinyasr {
+                    LiveMic::TinyAsr(crate::tinyasr::TinyAsrMic::open(
+                        self.shared.data_dir().to_path_buf(),
+                        self.shared.tinyasr(),
+                        self.voice.tinyasr_model.clone(),
+                        self.voice.tinyasr_lang.clone(),
+                        id,
+                        self.assistant_worker_tx.clone(),
+                        &cancel,
+                    ))
+                } else {
+                    LiveMic::Nemotron(Microphone::open(
+                        self.shared.data_dir().to_path_buf(),
+                        self.shared.transport.clone(),
+                        self.assistant.speech_pool.clone(),
+                        id,
+                        self.assistant_worker_tx.clone(),
+                        &cancel,
+                        !self.assistant.npu_paused,
+                    ))
+                };
+                if let Some(d) = self.voice.dictation.as_mut() {
+                    d.mic = Some(mic);
+                }
                 self.wait_for_dictation(NOTHING_SAID);
             }
             "permission_denied" | "promotion_failed" | "init_failed" | "read_failed" => {
-                let purpose = dictation.purpose;
                 self.close_dictation();
                 let reason = match message.trim() {
                     "" => "The microphone could not be opened.",
@@ -303,8 +323,7 @@ impl Session {
 
     /// Whether the chat box hears with the speech model on this phone.
     pub(super) fn hears_on_phone(&self) -> bool {
-        self.voice.engine != mesa_proto::VOICE_ENGINE_SPEECH
-            && !self.whisper_active()
+        self.voice.engine == mesa_proto::VOICE_ENGINE_PHONE
             && packs::installed(self.shared.data_dir(), false)
     }
 }

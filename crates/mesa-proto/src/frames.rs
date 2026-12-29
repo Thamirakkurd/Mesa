@@ -788,6 +788,28 @@ pub enum ClientBody {
     SignOutWebMcp {
         site: String,
     },
+    /// Select the active on-device TinyASR `.tzf` model file.
+    SetTinyAsrModel {
+        model: String,
+    },
+    /// Select the active TinyASR language/script code (or `"auto"`).
+    SetTinyAsrLang {
+        lang: String,
+    },
+    /// Download and install a curated TinyASR language pack (`.tzf.gz`).
+    InstallTinyAsrModel {
+        model: String,
+    },
+    /// Download and install a custom TinyASR `.tzf.gz` or `.tzf` model from an HTTPS URL.
+    InstallTinyAsrCustomUrl {
+        url: String,
+    },
+    /// Delete one installed TinyASR `.tzf` model file.
+    DeleteTinyAsrModel {
+        model: String,
+    },
+    /// Open the Android file picker to import a locally downloaded `.tzf` or `.tzf.gz` TinyASR model.
+    ImportTinyAsrModel,
 }
 
 /// Credit returned for a PTY stream after the client consumed `bytes`.

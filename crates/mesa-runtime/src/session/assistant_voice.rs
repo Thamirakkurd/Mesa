@@ -42,16 +42,36 @@ impl super::Session {
                     let data = self.shared.data_dir().to_path_buf();
                     self.set_ears();
                     let installed = crate::assistant::packs::installed(&data, false);
-                    if installed && !self.whisper_active() {
+                    if self.tinyasr_active() {
                         if let Some(run) = self.assistant.active_run.as_ref() {
-                            let mic = crate::assistant::speech::Microphone::open(
-                                data,
-                                self.shared.transport.clone(),
-                                self.assistant.speech_pool.clone(),
-                                run.run_id,
-                                self.assistant_worker_tx.clone(),
-                                &run.cancel,
-                                !self.assistant.npu_paused,
+                            let mic = crate::assistant::speech::LiveMic::TinyAsr(
+                                crate::tinyasr::TinyAsrMic::open(
+                                    data,
+                                    self.shared.tinyasr(),
+                                    self.voice.tinyasr_model.clone(),
+                                    self.voice.tinyasr_lang.clone(),
+                                    run.run_id,
+                                    self.assistant_worker_tx.clone(),
+                                    &run.cancel,
+                                ),
+                            );
+                            self.assistant.mic = true;
+                            self.assistant.speech = Some(mic);
+                            self.assistant.speech_note = "Loading TinyASR…".into();
+                            self.emit_speech_pack().await;
+                        }
+                    } else if installed && !self.whisper_active() {
+                        if let Some(run) = self.assistant.active_run.as_ref() {
+                            let mic = crate::assistant::speech::LiveMic::Nemotron(
+                                crate::assistant::speech::Microphone::open(
+                                    data,
+                                    self.shared.transport.clone(),
+                                    self.assistant.speech_pool.clone(),
+                                    run.run_id,
+                                    self.assistant_worker_tx.clone(),
+                                    &run.cancel,
+                                    !self.assistant.npu_paused,
+                                ),
                             );
                             self.assistant.mic = true;
                             self.assistant.speech = Some(mic);

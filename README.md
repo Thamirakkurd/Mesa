@@ -66,6 +66,7 @@ Mesa stands on the work of others. Thank you to:
 | [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) | Speech to text and text to speech on the phone | Apache-2.0 |
 | [ONNX Runtime](https://github.com/microsoft/onnxruntime) | The engine below sherpa-onnx | MIT |
 | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | Another way from speech to text, if you install it | MIT |
+| [tinyasr](https://github.com/dkaraush/tinyasr) | Offline multilingual speech to text (`.tzf` models) | Apache-2.0 |
 | [xterm.js](https://github.com/xtermjs/xterm.js) | The terminal's screen | MIT |
 | [three.js](https://github.com/mrdoob/three.js) | Shows 3D models | MIT |
 | [Dioxus](https://github.com/DioxusLabs/dioxus) | The app's pages | MIT or Apache-2.0 |

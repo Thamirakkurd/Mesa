@@ -424,6 +424,18 @@ pub struct AppModel {
     pub voice_whisper_model: String,
     /// Whisper model ids and custom filenames detected on disk in the guest.
     pub voice_whisper_installed_models: Vec<String>,
+    /// True when TinyASR has Silero VAD and at least one `.tzf` model installed.
+    pub voice_tinyasr_available: bool,
+    /// True while the daemon is downloading or unpacking a TinyASR model.
+    pub voice_tinyasr_installing: bool,
+    /// Live progress note during a TinyASR model download or unpack.
+    pub voice_tinyasr_note: String,
+    /// Selected TinyASR `.tzf` model filename (e.g. `"ku.tzf"`).
+    pub voice_tinyasr_model: String,
+    /// Selected TinyASR language/script code (e.g. `"ku-Sorani"` or `"auto"`).
+    pub voice_tinyasr_lang: String,
+    /// Installed TinyASR `.tzf` model filenames and their language codes.
+    pub voice_tinyasr_installed_models: Vec<(String, Vec<String>)>,
     /// Selected TTS engine (`"android"` default, `"neural"` opt-in).
     pub tts_engine: String,
     /// Selected Neural TTS voice id.
@@ -818,6 +830,36 @@ impl AppModel {
             "voice_whisper_installed_models" => {
                 if let Ok(value) = serde_json::from_str::<Vec<String>>(value_json) {
                     self.voice_whisper_installed_models = value;
+                }
+            }
+            "voice_tinyasr_available" => {
+                if let Some(value) = patch_bool(value_json) {
+                    self.voice_tinyasr_available = value;
+                }
+            }
+            "voice_tinyasr_installing" => {
+                if let Some(value) = patch_bool(value_json) {
+                    self.voice_tinyasr_installing = value;
+                }
+            }
+            "voice_tinyasr_note" => {
+                if let Ok(value) = serde_json::from_str::<String>(value_json) {
+                    self.voice_tinyasr_note = value;
+                }
+            }
+            "voice_tinyasr_model" => {
+                if let Ok(value) = serde_json::from_str::<String>(value_json) {
+                    self.voice_tinyasr_model = value;
+                }
+            }
+            "voice_tinyasr_lang" => {
+                if let Ok(value) = serde_json::from_str::<String>(value_json) {
+                    self.voice_tinyasr_lang = value;
+                }
+            }
+            "voice_tinyasr_installed_models" => {
+                if let Ok(value) = serde_json::from_str::<Vec<(String, Vec<String>)>>(value_json) {
+                    self.voice_tinyasr_installed_models = value;
                 }
             }
             "tts_engine" => {

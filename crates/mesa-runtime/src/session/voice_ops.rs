@@ -15,7 +15,8 @@ use std::time::Duration;
 
 use mesa_core::now_ms;
 use mesa_proto::{
-    normalize_voice_engine, ClientBody, DaemonBody, VOICE_ENGINE_PHONE, VOICE_ENGINE_WHISPER,
+    normalize_voice_engine, ClientBody, DaemonBody, VOICE_ENGINE_PHONE, VOICE_ENGINE_TINYASR,
+    VOICE_ENGINE_WHISPER,
 };
 use tokio::sync::oneshot;
 
@@ -70,6 +71,12 @@ impl Session {
             ClientBody::InstallWhisperModel { model } => self.install_whisper(model).await,
             ClientBody::InstallWhisperCustomUrl { url } => self.install_whisper_custom(url).await,
             ClientBody::DeleteWhisperModel { model } => self.delete_whisper_model(model).await,
+            ClientBody::SetTinyAsrModel { model } => self.set_tinyasr_model(model).await,
+            ClientBody::SetTinyAsrLang { lang } => self.set_tinyasr_lang(lang).await,
+            ClientBody::InstallTinyAsrModel { model } => self.install_tinyasr_model(model).await,
+            ClientBody::InstallTinyAsrCustomUrl { url } => self.install_tinyasr_custom(url).await,
+            ClientBody::DeleteTinyAsrModel { model } => self.delete_tinyasr_model(model).await,
+            ClientBody::ImportTinyAsrModel => self.request_tinyasr_import().await,
             ClientBody::SetTtsEngine { engine } => self.set_tts_engine(engine).await,
             ClientBody::SetTtsVoice { voice } => self.set_tts_voice(voice).await,
             ClientBody::InstallTtsVoice { voice } => self.install_tts_voice(voice).await,
@@ -102,6 +109,17 @@ impl Session {
                 self.voice.whisper_model = devtools::whisper_model_spec(trimmed).id.to_owned();
             } else if let Some(file) = devtools::sanitize_whisper_filename(trimmed) {
                 self.voice.whisper_model = file;
+            }
+        }
+        if let Some(value) = self.stored("voice_tinyasr_model").await {
+            if let Some(file) = crate::tinyasr::sanitize_model_filename(&value) {
+                self.voice.tinyasr_model = file;
+            }
+        }
+        if let Some(value) = self.stored("voice_tinyasr_lang").await {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                self.voice.tinyasr_lang = trimmed.to_owned();
             }
         }
         if let Some(value) = self.stored("tts_engine").await {
@@ -165,6 +183,360 @@ impl Session {
         self.emit_setting_patch("voice_engine", value_json).await;
         if self.voice.engine == VOICE_ENGINE_WHISPER {
             self.refresh_whisper_detection();
+        } else if self.voice.engine == VOICE_ENGINE_TINYASR {
+            self.refresh_tinyasr_detection();
+        }
+    }
+
+    /// Replay all TinyASR settings to the UI via targeted setting patches.
+    pub(super) async fn emit_tinyasr_settings(&self) {
+        self.emit_setting_patch(
+            "voice_tinyasr_available",
+            self.voice.tinyasr_available.to_string(),
+        )
+        .await;
+        self.emit_setting_patch(
+            "voice_tinyasr_installing",
+            self.voice.tinyasr_installing.to_string(),
+        )
+        .await;
+        let note_json = serde_json::to_string(&self.voice.tinyasr_note).unwrap_or_default();
+        self.emit_setting_patch("voice_tinyasr_note", note_json)
+            .await;
+        let model_json = serde_json::to_string(&self.voice.tinyasr_model).unwrap_or_default();
+        self.emit_setting_patch("voice_tinyasr_model", model_json)
+            .await;
+        let lang_json = serde_json::to_string(&self.voice.tinyasr_lang).unwrap_or_default();
+        self.emit_setting_patch("voice_tinyasr_lang", lang_json)
+            .await;
+        let installed_json =
+            serde_json::to_string(&self.voice.tinyasr_installed_models).unwrap_or_default();
+        self.emit_setting_patch("voice_tinyasr_installed_models", installed_json)
+            .await;
+    }
+
+    /// Scan installed TinyASR `.tzf` models off the actor thread.
+    pub(super) fn refresh_tinyasr_detection(&self) {
+        let data_dir = self.shared.data_dir().to_path_buf();
+        let tx = self.aux_tx.clone();
+        tokio::spawn(async move {
+            let (available, installed_models) =
+                tokio::task::spawn_blocking(move || crate::tinyasr::scan_installed(&data_dir))
+                    .await
+                    .unwrap_or((false, Vec::new()));
+            let _ = tx.send(AuxEvent::VoiceTinyAsrProbed {
+                available,
+                installed_models,
+            });
+        });
+    }
+
+    /// Apply a TinyASR disk scan result and republish settings.
+    pub(super) async fn on_tinyasr_probed(
+        &mut self,
+        available: bool,
+        installed_models: Vec<(String, Vec<String>)>,
+    ) {
+        self.voice.tinyasr_available = available;
+        self.voice.tinyasr_installed_models = installed_models;
+        if !self.voice.tinyasr_installed_models.is_empty()
+            && !self
+                .voice
+                .tinyasr_installed_models
+                .iter()
+                .any(|(name, _)| name == &self.voice.tinyasr_model)
+        {
+            self.voice.tinyasr_model = self.voice.tinyasr_installed_models[0].0.clone();
+            self.conv(ConvCmd::SetMeta {
+                key: "voice_tinyasr_model".to_owned(),
+                value: Some(self.voice.tinyasr_model.clone()),
+            });
+        }
+        self.reconcile_tinyasr_lang();
+        self.emit_tinyasr_settings().await;
+    }
+
+    /// Ensure `tinyasr_lang` is valid for the currently selected model pack.
+    fn reconcile_tinyasr_lang(&mut self) {
+        let Some((_, langs)) = self
+            .voice
+            .tinyasr_installed_models
+            .iter()
+            .find(|(name, _)| name == &self.voice.tinyasr_model)
+        else {
+            return;
+        };
+        if langs.is_empty() {
+            return;
+        }
+        let current = self.voice.tinyasr_lang.trim();
+        let valid = (current.eq_ignore_ascii_case("auto") && langs.len() > 1)
+            || langs.iter().any(|c| c.eq_ignore_ascii_case(current));
+        if !valid {
+            self.voice.tinyasr_lang = if langs.len() > 1 {
+                "auto".to_owned()
+            } else {
+                langs[0].clone()
+            };
+            self.conv(ConvCmd::SetMeta {
+                key: "voice_tinyasr_lang".to_owned(),
+                value: Some(self.voice.tinyasr_lang.clone()),
+            });
+        }
+    }
+
+    /// Select an installed TinyASR `.tzf` model file.
+    async fn set_tinyasr_model(&mut self, model: String) {
+        let Some(clean) = crate::tinyasr::sanitize_model_filename(&model) else {
+            return;
+        };
+        self.voice.tinyasr_model = clean;
+        self.conv(ConvCmd::SetMeta {
+            key: "voice_tinyasr_model".to_owned(),
+            value: Some(self.voice.tinyasr_model.clone()),
+        });
+        self.reconcile_tinyasr_lang();
+        self.emit_tinyasr_settings().await;
+    }
+
+    /// Select the active language/script code (or `"auto"`) for TinyASR.
+    async fn set_tinyasr_lang(&mut self, lang: String) {
+        let trimmed = lang.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.voice.tinyasr_lang = trimmed.to_owned();
+        self.conv(ConvCmd::SetMeta {
+            key: "voice_tinyasr_lang".to_owned(),
+            value: Some(self.voice.tinyasr_lang.clone()),
+        });
+        self.emit_tinyasr_settings().await;
+    }
+
+    /// Download and install a curated TinyASR preset pack.
+    async fn install_tinyasr_model(&mut self, model: String) {
+        if self.voice.tinyasr_installing {
+            return;
+        }
+        let Some(preset) = crate::tinyasr::preset_by_id(&model) else {
+            self.emit_notice("voice", false, format!("Unknown TinyASR pack: {model}"))
+                .await;
+            return;
+        };
+        self.voice.tinyasr_installing = true;
+        self.voice.tinyasr_note = format!("Downloading {} ({})…", preset.label, preset.size_label);
+        self.emit_tinyasr_settings().await;
+        self.emit_notice(
+            "voice",
+            true,
+            format!("Downloading TinyASR {}…", preset.label),
+        )
+        .await;
+        let data_dir = self.shared.data_dir().to_path_buf();
+        let tx = self.aux_tx.clone();
+        let progress_tx = tx.clone();
+        let id = preset.id.to_owned();
+        tokio::spawn(async move {
+            let result = crate::tinyasr::install_preset(data_dir, &id, move |note| {
+                let _ = progress_tx.send(AuxEvent::VoiceTinyAsrProgress(note));
+            })
+            .await;
+            let _ = tx.send(AuxEvent::VoiceTinyAsrInstalled(result));
+        });
+    }
+
+    /// Download and install a custom TinyASR `.tzf.gz` or `.tzf` model URL.
+    async fn install_tinyasr_custom(&mut self, url: String) {
+        if self.voice.tinyasr_installing {
+            return;
+        }
+        let filename = match crate::tinyasr::parse_custom_url(&url) {
+            Ok((name, _)) => name,
+            Err(err) => {
+                self.emit_notice("voice", false, err).await;
+                return;
+            }
+        };
+        self.voice.tinyasr_installing = true;
+        self.voice.tinyasr_note = format!("Downloading {filename}…");
+        self.emit_tinyasr_settings().await;
+        self.emit_notice("voice", true, format!("Downloading TinyASR {filename}…"))
+            .await;
+        let data_dir = self.shared.data_dir().to_path_buf();
+        let tx = self.aux_tx.clone();
+        let progress_tx = tx.clone();
+        tokio::spawn(async move {
+            let result = crate::tinyasr::install_custom_url(data_dir, &url, move |note| {
+                let _ = progress_tx.send(AuxEvent::VoiceTinyAsrProgress(note));
+            })
+            .await;
+            let _ = tx.send(AuxEvent::VoiceTinyAsrInstalled(result));
+        });
+    }
+
+    /// Open the Android file picker to import a local `.tzf` or `.tzf.gz` TinyASR model.
+    async fn request_tinyasr_import(&mut self) {
+        if self.voice.tinyasr_installing {
+            return;
+        }
+        let id = format!("tinyasr-{}", mesa_core::new_id("pick"));
+        self.pending_pick = Some((id.clone(), "tinyasr".to_owned()));
+        let _ = self.shared.transport.host_request("pick_file", &id);
+        self.emit_notice("voice", true, "Waiting for the .tzf / .tzf.gz picker")
+            .await;
+    }
+
+    /// Install a locally picked `.tzf` or `.tzf.gz` TinyASR model file.
+    pub(super) async fn on_tinyasr_file_picked(&mut self, path: &str, name: &str) {
+        let source = PathBuf::from(path);
+        if self.voice.tinyasr_installing {
+            let _ = tokio::fs::remove_file(&source).await;
+            return;
+        }
+        let picked = name.to_owned();
+        let label = if picked.trim().is_empty() {
+            "TinyASR model".to_owned()
+        } else {
+            picked.clone()
+        };
+        self.voice.tinyasr_installing = true;
+        self.voice.tinyasr_note = format!("Importing {label}…");
+        self.emit_tinyasr_settings().await;
+        self.emit_notice("voice", true, format!("Importing TinyASR {label}…"))
+            .await;
+        let data_dir = self.shared.data_dir().to_path_buf();
+        let tx = self.aux_tx.clone();
+        let progress_tx = tx.clone();
+        tokio::spawn(async move {
+            let result =
+                crate::tinyasr::install_local_file(data_dir, source, picked, move |note| {
+                    let _ = progress_tx.send(AuxEvent::VoiceTinyAsrProgress(note));
+                })
+                .await;
+            let _ = tx.send(AuxEvent::VoiceTinyAsrInstalled(result));
+        });
+    }
+
+    pub(super) async fn on_tinyasr_progress(&mut self, note: String) {
+        if !self.voice.tinyasr_installing {
+            return;
+        }
+        self.voice.tinyasr_note = note;
+        let note_json = serde_json::to_string(&self.voice.tinyasr_note).unwrap_or_default();
+        self.emit_setting_patch("voice_tinyasr_note", note_json)
+            .await;
+    }
+
+    pub(super) async fn on_tinyasr_installed(
+        &mut self,
+        result: Result<(String, Vec<String>), String>,
+    ) {
+        self.voice.tinyasr_installing = false;
+        self.voice.tinyasr_note.clear();
+        match result {
+            Ok((filename, langs)) => {
+                self.voice.tinyasr_available = true;
+                self.voice.tinyasr_model = filename.clone();
+                if let Some(entry) = self
+                    .voice
+                    .tinyasr_installed_models
+                    .iter_mut()
+                    .find(|(name, _)| name == &filename)
+                {
+                    entry.1 = langs.clone();
+                } else {
+                    self.voice
+                        .tinyasr_installed_models
+                        .push((filename.clone(), langs.clone()));
+                    self.voice
+                        .tinyasr_installed_models
+                        .sort_by(|a, b| a.0.cmp(&b.0));
+                }
+                self.voice.tinyasr_lang = if langs.len() > 1 {
+                    "auto".to_owned()
+                } else {
+                    langs.first().cloned().unwrap_or_else(|| "auto".to_owned())
+                };
+                self.conv(ConvCmd::SetMeta {
+                    key: "voice_tinyasr_model".to_owned(),
+                    value: Some(self.voice.tinyasr_model.clone()),
+                });
+                self.conv(ConvCmd::SetMeta {
+                    key: "voice_tinyasr_lang".to_owned(),
+                    value: Some(self.voice.tinyasr_lang.clone()),
+                });
+                if self.voice.engine != VOICE_ENGINE_TINYASR {
+                    self.set_voice_engine(VOICE_ENGINE_TINYASR.to_owned()).await;
+                }
+                self.emit_tinyasr_settings().await;
+                let lang_summary = if langs.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", langs.join(", "))
+                };
+                self.emit_notice(
+                    "voice",
+                    true,
+                    format!("TinyASR {filename}{lang_summary} ready"),
+                )
+                .await;
+                self.refresh_tinyasr_detection();
+            }
+            Err(err) => {
+                self.emit_tinyasr_settings().await;
+                self.emit_notice("voice", false, format!("TinyASR install failed: {err}"))
+                    .await;
+            }
+        }
+    }
+
+    /// Delete one installed TinyASR `.tzf` model file.
+    async fn delete_tinyasr_model(&mut self, model: String) {
+        if self.voice.tinyasr_installing {
+            return;
+        }
+        let data_dir = self.shared.data_dir().to_path_buf();
+        let tinyasr = self.shared.tinyasr();
+        let tx = self.aux_tx.clone();
+        tokio::spawn(async move {
+            let result = tokio::task::spawn_blocking(move || {
+                tinyasr.evict_model(&data_dir, &model);
+                crate::tinyasr::delete_model(&data_dir, &model)
+            })
+            .await
+            .unwrap_or_else(|e| Err(format!("Delete failed: {e}")));
+            let _ = tx.send(AuxEvent::VoiceTinyAsrDeleted(result));
+        });
+    }
+
+    pub(super) async fn on_tinyasr_deleted(&mut self, result: Result<String, String>) {
+        match result {
+            Ok(filename) => {
+                self.voice
+                    .tinyasr_installed_models
+                    .retain(|(name, _)| name != &filename);
+                if self.voice.tinyasr_model == filename {
+                    self.voice.tinyasr_model = self
+                        .voice
+                        .tinyasr_installed_models
+                        .first()
+                        .map(|(name, _)| name.clone())
+                        .unwrap_or_default();
+                    self.conv(ConvCmd::SetMeta {
+                        key: "voice_tinyasr_model".to_owned(),
+                        value: Some(self.voice.tinyasr_model.clone()),
+                    });
+                }
+                self.voice.tinyasr_available = !self.voice.tinyasr_installed_models.is_empty();
+                self.reconcile_tinyasr_lang();
+                self.emit_tinyasr_settings().await;
+                self.emit_notice("voice", true, format!("Removed TinyASR model {filename}"))
+                    .await;
+                self.refresh_tinyasr_detection();
+            }
+            Err(err) => {
+                self.emit_notice("voice", false, err).await;
+            }
         }
     }
 
@@ -753,9 +1125,18 @@ impl Session {
         self.voice.engine == VOICE_ENGINE_WHISPER && self.voice.whisper_available
     }
 
+    /// Whether the on-device TinyASR engine serves this start: selected in
+    /// Settings, Silero VAD present, and the active `.tzf` file installed.
+    pub(super) fn tinyasr_active(&self) -> bool {
+        self.voice.engine == VOICE_ENGINE_TINYASR
+            && self.voice.tinyasr_available
+            && !self.voice.tinyasr_model.is_empty()
+            && crate::tinyasr::is_model_ready(self.shared.data_dir(), &self.voice.tinyasr_model)
+    }
+
     /// Start listening. Whisper mode asks the host shim to record WAV;
-    /// otherwise the `SpeechRecognizer` shim starts (device-default
-    /// language unless `lang` is given).
+    /// TinyASR and on-phone Nemotron open live PCM dictation; otherwise the
+    /// Android `SpeechRecognizer` shim starts.
     async fn start_voice(&mut self, lang: Option<String>) {
         if self.voice.listening {
             return;
@@ -775,6 +1156,20 @@ impl Session {
                 .shared
                 .transport
                 .host_request("record_audio", &path.to_string_lossy());
+            return;
+        }
+        if self.voice.engine == VOICE_ENGINE_TINYASR {
+            if self.tinyasr_active() {
+                self.voice.listening = true;
+                self.open_dictation(Purpose::Chat).await;
+            } else {
+                self.emit_voice(
+                    false,
+                    "",
+                    "Install a TinyASR model in Settings, under Voice input.",
+                )
+                .await;
+            }
             return;
         }
         if self.hears_on_phone() {
