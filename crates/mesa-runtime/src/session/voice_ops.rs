@@ -936,7 +936,12 @@ impl Session {
             }
         };
         let tx = self.aux_tx.clone();
+        let vekol_srv = self.shared.vekol_server();
+        let stop_vekol = voice == crate::tts::VEKOL_VOICE_ID;
         tokio::spawn(async move {
+            if stop_vekol {
+                vekol_srv.stop().await;
+            }
             let ok = guest_output_full(&launcher, &script, DETECT_TIMEOUT, None)
                 .await
                 .is_some_and(|(stdout, _)| {
@@ -981,8 +986,25 @@ impl Session {
         self.spawn_neural_tts_speak(voice, text);
     }
 
-    /// Synthesize text via `sherpa-onnx` in vroot and deliver the WAV path to
-    /// `AssistantTtsShim.playWavFile`. Falls back to Android TTS on error.
+    /// Pre-warm the persistent Vekol Kurdish TTS worker ahead of the first spoken reply.
+    pub(super) fn prewarm_vekol_tts(&self) {
+        if self.voice.tts_engine != "neural"
+            || !self.voice.tts_neural_available
+            || self.voice.tts_voice != crate::tts::VEKOL_VOICE_ID
+        {
+            return;
+        }
+        let Some(launcher) = self.shared.launcher() else {
+            return;
+        };
+        let vekol_srv = self.shared.vekol_server();
+        tokio::spawn(async move {
+            vekol_srv.prewarm(&launcher).await;
+        });
+    }
+
+    /// Synthesize text via Neural TTS (warm Vekol worker or `sherpa-onnx` in vroot)
+    /// and deliver the WAV path to `AssistantTtsShim.playWavFile`. Falls back to Android TTS on error.
     pub(super) fn spawn_neural_tts_speak(&self, voice_id: String, text: String) {
         let Some(launcher) = self.shared.launcher() else {
             let _ = self
@@ -1001,7 +1023,36 @@ impl Session {
             .join(format!("tts-{}-{seq}.wav", now_ms()));
         let tx = self.aux_tx.clone();
         let fallback_text = text.clone();
+        let vekol_srv = self.shared.vekol_server();
         tokio::spawn(async move {
+            // Fast path for Vekol Sorani Kurdish: keep ONNX Runtime warm in RAM (~0.4s per reply).
+            if voice_id == crate::tts::VEKOL_VOICE_ID {
+                match vekol_srv.synthesize_wav(&launcher, &text).await {
+                    Ok(wav_bytes) => {
+                        let fast_dest = host_dest.clone();
+                        let written = tokio::task::spawn_blocking(move || {
+                            if let Some(parent) = fast_dest.parent() {
+                                std::fs::create_dir_all(parent).ok()?;
+                            }
+                            std::fs::write(&fast_dest, wav_bytes).ok()?;
+                            Some(fast_dest)
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+                        if let Some(path) = written {
+                            let _ = tx.send(AuxEvent::TtsWavReady {
+                                result: Ok(path),
+                                fallback_text,
+                            });
+                            return;
+                        }
+                    }
+                    Err(err) => {
+                        log::debug!("vekol-server unavailable ({err}); falling back to CLI");
+                    }
+                }
+            }
             let script = match crate::tts::tts_synthesize_script(&voice_id, &text, &guest_wav) {
                 Ok(s) => s,
                 Err(err) => {

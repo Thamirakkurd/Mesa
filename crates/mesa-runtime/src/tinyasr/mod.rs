@@ -36,6 +36,9 @@ const MAX_VAD_UNPACKED_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Bounded PCM chunk queue matching the Nemotron speech pipe.
 const QUEUE_CAPACITY: usize = 1600;
+/// 20 ms frames (~1.0 s) after TTS playback ends during which any trailing echo
+/// still inside TinyASR's streaming/EOU buffer stays marked as `Guard::Reading`.
+const READING_TAIL_FRAMES: usize = 50;
 
 /// Metadata for a curated TinyASR preset pack.
 #[derive(Debug, Clone, Copy)]
@@ -1001,8 +1004,7 @@ fn run_worker(
     });
 
     let mut samples: Vec<f32> = Vec::with_capacity(640);
-    let mut last_partial = String::new();
-    let mut last_guard = Guard::None;
+    let mut guard_state = UtteranceGuard::default();
 
     loop {
         if cancel.is_cancelled() {
@@ -1010,17 +1012,17 @@ fn run_worker(
         }
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(MicMsg::Frame { pcm, guard }) => {
-                last_guard = guard;
+                guard_state.observe_frame(guard);
                 pcm16le_to_f32(&pcm, &mut samples);
                 if samples.is_empty() {
                     continue;
                 }
                 let events = session.push(&samples);
-                emit_events(&events, run_id, guard, &mut last_partial, &send);
+                emit_events(&events, run_id, &mut guard_state, &send);
             }
             Ok(MicMsg::Finish) => {
                 let events = session.finish();
-                emit_events(&events, run_id, last_guard, &mut last_partial, &send);
+                emit_events(&events, run_id, &mut guard_state, &send);
                 send(AssistantWorkerEvent::SpeechOver { run_id });
                 return;
             }
@@ -1030,34 +1032,82 @@ fn run_worker(
     }
 }
 
+/// Tracks the highest [`Guard`] observed during an open TinyASR utterance so that
+/// TTS echo committed after `tts_done` (once EOU silence finishes) is still marked
+/// `over = true`, while real user speech after quiet silence is never suppressed.
+#[derive(Default)]
+struct UtteranceGuard {
+    active: Guard,
+    latest: Guard,
+    reading_tail: usize,
+    last_partial: String,
+}
+
+impl UtteranceGuard {
+    fn observe_frame(&mut self, guard: Guard) {
+        self.latest = guard;
+        if guard == Guard::Asking {
+            self.active = Guard::Asking;
+            return;
+        }
+        if guard == Guard::Reading {
+            self.reading_tail = READING_TAIL_FRAMES;
+            self.active = self.active.max(Guard::Reading);
+            return;
+        }
+        if self.reading_tail > 0 {
+            self.reading_tail -= 1;
+            self.active = self.active.max(Guard::Reading);
+        } else if self.last_partial.is_empty() {
+            self.active = Guard::None;
+        }
+    }
+
+    fn current(&self) -> Guard {
+        self.active
+    }
+
+    fn on_commit(&mut self) -> Guard {
+        let committed = self.active;
+        self.last_partial.clear();
+        self.active = if self.latest == Guard::Asking {
+            Guard::Asking
+        } else if self.latest == Guard::Reading || self.reading_tail > 0 {
+            Guard::Reading
+        } else {
+            Guard::None
+        };
+        committed
+    }
+}
+
 fn emit_events(
     events: &[tinyasr::Event],
     run_id: u64,
-    guard: Guard,
-    last_partial: &mut String,
+    guard_state: &mut UtteranceGuard,
     send: &dyn Fn(AssistantWorkerEvent),
 ) {
-    let over = guard == Guard::Reading;
     for event in events {
         match event {
             tinyasr::Event::Partial { open, tail } => {
                 let text = format_partial(open, tail);
-                if text.is_empty() || text == *last_partial {
+                if text.is_empty() || text == guard_state.last_partial {
                     continue;
                 }
+                let guard = guard_state.current();
                 if guard == Guard::Asking && !voice::is_spoken_stop(&text) {
                     continue;
                 }
-                last_partial.clone_from(&text);
+                guard_state.last_partial.clone_from(&text);
                 send(AssistantWorkerEvent::SpeechText {
                     run_id,
                     text,
                     done: false,
-                    over,
+                    over: guard == Guard::Reading,
                 });
             }
             tinyasr::Event::Commit(words) | tinyasr::Event::Replace(words) => {
-                last_partial.clear();
+                let guard = guard_state.on_commit();
                 let text = format_words(words);
                 if text.is_empty() {
                     continue;
@@ -1069,7 +1119,7 @@ fn emit_events(
                     run_id,
                     text,
                     done: true,
-                    over,
+                    over: guard == Guard::Reading,
                 });
             }
             tinyasr::Event::Language(code) => {
@@ -1307,5 +1357,32 @@ mod tests {
         let junk = dir.path().join("notes.txt");
         std::fs::write(&junk, b"hello").expect("txt");
         assert!(resolve_local_filename(&junk, "notes.txt").is_err());
+    }
+
+    #[test]
+    fn utterance_guard_latches_reading_until_echo_commits() {
+        let mut g = UtteranceGuard::default();
+        // TTS plays -> partial heard during playback.
+        g.observe_frame(Guard::Reading);
+        g.last_partial = "من ئێستا شاشەی".to_owned();
+        assert_eq!(g.current(), Guard::Reading);
+
+        // TTS ends (`tts_done`) -> trailing silence frames arrive before EOU commit.
+        for _ in 0..80 {
+            g.observe_frame(Guard::None);
+        }
+        // Still latched because the open partial started during TTS.
+        assert_eq!(g.on_commit(), Guard::Reading);
+        // After commit with expired tail, next user speech is clean.
+        g.observe_frame(Guard::None);
+        assert_eq!(g.current(), Guard::None);
+
+        // If AEC completely silenced TTS (no partial), guard clears after tail expires.
+        g.observe_frame(Guard::Reading);
+        assert_eq!(g.current(), Guard::Reading);
+        for _ in 0..=READING_TAIL_FRAMES {
+            g.observe_frame(Guard::None);
+        }
+        assert_eq!(g.current(), Guard::None);
     }
 }

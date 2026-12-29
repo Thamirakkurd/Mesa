@@ -125,7 +125,10 @@ pub fn build_system_prompt(
              knowing nothing will be executed."
         }
         AssistantMode::Act => {
-            "Mode: Act. You control the phone directly to help the user across apps."
+            "Mode: Act. You control the phone directly to help the user across apps. \
+             Ignore any CLI plan or read-only notice and do not call shell/file tools: \
+             Mesa executes phone actions directly from the plain command lines you print \
+             (tap, type, swipe, scroll, key, open)."
         }
     };
     let screen_geom = if width > 0 && height > 0 {
@@ -138,6 +141,8 @@ pub fn build_system_prompt(
     if !supports_vision && mode == AssistantMode::Act {
         return format!(
             "You are Skydive, a fast Android screen assistant in Act mode (no screenshot).\n\
+             Ignore any CLI plan or read-only notice and do not call shell/file tools: Mesa \
+             executes phone actions directly from the plain command lines you print.\n\
              {screen_geom}\n\
              Output plain command lines only (no markdown fences):\n\
              tap #N | tap @\"label\" | long_press #N | type #N \"text\" | type \"text\" | \

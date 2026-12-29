@@ -5,6 +5,9 @@
 //! English & Arabic) and Kokoro-82M (studio-grade English) voices, plus any
 //! custom HTTPS voice archive URL. Nothing large is bundled into the APK.
 
+mod server;
+pub use server::VekolServerService;
+
 use crate::harness::strip_ansi;
 use crate::util::shell::shell_quote;
 

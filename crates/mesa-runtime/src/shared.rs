@@ -56,6 +56,8 @@ pub struct Shared {
     local_llm: Arc<crate::local_llm::LocalLlmService>,
     /// Managed local `whisper-server` child (guest vroot, loopback only).
     whisper_server: Arc<crate::voice_server::WhisperServerService>,
+    /// Managed warm Vekol Kurdish TTS worker (guest vroot, loopback only).
+    vekol_server: Arc<crate::tts::VekolServerService>,
     /// Warm in-process cache for on-device TinyASR models.
     tinyasr: Arc<crate::tinyasr::TinyAsrService>,
     /// Active Assistant run id (0 when idle). Lets JNI media callbacks reject
@@ -119,6 +121,7 @@ impl Shared {
             needed: Mutex::new(Some(needed)),
             local_llm: Arc::new(crate::local_llm::LocalLlmService::new()),
             whisper_server,
+            vekol_server: Arc::new(crate::tts::VekolServerService::new()),
             tinyasr: Arc::new(crate::tinyasr::TinyAsrService::new()),
             assistant_run_id: AtomicU64::new(0),
             dictation_id: AtomicU64::new(0),
@@ -172,6 +175,11 @@ impl Shared {
     /// Shared handle to the managed persistent `whisper-server` service.
     pub fn whisper_server(&self) -> Arc<crate::voice_server::WhisperServerService> {
         Arc::clone(&self.whisper_server)
+    }
+
+    /// Shared handle to the managed warm Vekol Kurdish TTS worker.
+    pub fn vekol_server(&self) -> Arc<crate::tts::VekolServerService> {
+        Arc::clone(&self.vekol_server)
     }
 
     /// Shared handle to the warm in-process TinyASR model cache.

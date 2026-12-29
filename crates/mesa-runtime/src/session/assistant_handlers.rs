@@ -95,6 +95,7 @@ impl super::Session {
                     self.prepare_phone_control();
                     self.prepare_assistant_model().await;
                     self.prewarm_assistant_speech(false);
+                    self.prewarm_vekol_tts();
                 }
                 let transport = &self.shared.transport;
                 let open = if open { "1" } else { "0" };
