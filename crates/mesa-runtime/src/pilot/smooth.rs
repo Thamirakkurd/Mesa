@@ -19,7 +19,7 @@ pub const BEGIN_AGAIN: &str = "dumpsys SurfaceFlinger --timestats -clear -enable
 const LATE: u32 = 34;
 /// This long, the picture stands still.
 const STILL: u32 = 100;
-/// An app that draws nothing for so long has nothing new to show. That is no fault.
+/// A longer gap could be idle time or a freeze. Report it separately.
 const CALM: u32 = 500;
 
 /// How often each time between two pictures came, in milliseconds.
@@ -63,7 +63,13 @@ fn layers(dump: &str, package: &str) -> BTreeMap<String, Layer> {
         match key {
             "displayRefreshRate" => {
                 keep(now.take());
-                rate = value.trim_end_matches(" fps").parse().unwrap_or(0);
+                rate = value
+                    .trim_end_matches(" fps")
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|hz| hz.is_finite())
+                    .unwrap_or(0.0)
+                    .round() as u32;
             }
             "layerName" if belongs(value, package) => {
                 let layer = Layer {
@@ -111,8 +117,8 @@ fn times(line: &str) -> Times {
     all.filter(|(_, count)| *count != 0).collect()
 }
 
-fn count(times: &Times) -> u32 {
-    times.values().sum()
+fn moving_count(times: &Times) -> u32 {
+    times.range(1..CALM).map(|(_, count)| count).sum()
 }
 
 /// What came after `before`. Android starts again from nothing now and then.
@@ -143,9 +149,9 @@ pub fn report(before: &str, after: &str, package: &str) -> Result<String, String
     let moved = layers(after, package)
         .iter()
         .map(|(name, layer)| since(old.get(name), layer))
-        // The one with most pictures is what the user looks at.
-        .max_by_key(|layer| count(&layer.times))
-        .filter(|layer| count(&layer.times) > 1);
+        // Zero-time samples and long gaps must not outvote a moving game.
+        .filter(|layer| !layer.times.is_empty())
+        .max_by_key(|layer| moving_count(&layer.times));
     let Some(layer) = moved else {
         return Err(format!(
             "Android counted no new picture of {package} (it has numbers of {} parts of the \
@@ -154,29 +160,71 @@ pub fn report(before: &str, after: &str, package: &str) -> Result<String, String
             parts(after)
         ));
     };
-    let moving: Times = layer
-        .times
-        .iter()
-        .filter(|(time, _)| **time < CALM)
-        .map(|(time, count)| (*time, *count))
-        .collect();
-    let all = count(&moving).max(1);
-    let took: u32 = moving.iter().map(|(time, count)| time * count).sum();
-    let from = |limit: u32| moving.range(limit..).map(|(_, count)| count).sum::<u32>();
+    let all = moving_count(&layer.times);
+    let zero = layer.times.get(&0).copied().unwrap_or(0);
+    let long: u32 = layer.times.range(CALM..).map(|(_, count)| count).sum();
+    let mut excluded = String::new();
+    if let Some((longest, _)) = layer.times.range(CALM..).next_back() {
+        excluded.push_str(&format!(
+            "Gaps of {CALM} ms or more excluded from FPS: {long}, longest about {longest} ms. \
+             These could be pauses or freezes.\n"
+        ));
+    }
+    if zero > 0 {
+        excluded.push_str(&format!(
+            "Intervals recorded as 0 ms and excluded from FPS: {zero}.\n"
+        ));
+    }
+    if all < 2 {
+        return Err(format!(
+            "{excluded}Too few timed pictures of {package} to estimate smoothness."
+        ));
+    }
+    let mut took = 0_u64;
+    let mut seen = 0;
+    let mut p95 = 0;
+    let rank = u64::from(all) * 95;
+    for (&time, &count) in layer.times.range(1..CALM) {
+        took += u64::from(time) * u64::from(count);
+        seen += u64::from(count);
+        if p95 == 0 && seen * 100 >= rank {
+            p95 = time;
+        }
+    }
+    let from = |limit: u32| {
+        layer
+            .times
+            .range(limit..CALM)
+            .map(|(_, count)| count)
+            .sum::<u32>()
+    };
     let (late, still) = (from(LATE), from(STILL));
-    let speed = f64::from(all) * 1000.0 / f64::from(took.max(1));
+    // Whole-ms bins can turn 8.33 ms into 8 ms, implying 125 FPS on a 120 Hz screen.
+    let estimate = f64::from(all) * 1000.0 / took as f64;
+    let (speed, display) = match layer.rate {
+        0 => (estimate, "screen refresh rate unknown".to_owned()),
+        rate => (
+            estimate.min(f64::from(rate)),
+            format!("the screen can show {rate} per second"),
+        ),
+    };
     let share = f64::from(late) * 100.0 / f64::from(all);
     let mut text = format!(
-        "{speed:.0} pictures a second while it moved ({all} pictures; the screen can show {})\n\
-         {late} came late (after {LATE} ms or more): {share:.1} %\n",
-        layer.rate
+        "About {speed:.0} pictures a second while it moved ({all} pictures; {display})\n\
+         95% of moving intervals were about {p95} ms or less (whole-ms estimates).\n\
+         {late} came late (after {LATE} ms or more): {share:.1} %\n"
     );
-    match moving.keys().next_back().filter(|_| still > 0) {
-        Some(longest) => text.push_str(&format!(
+    if estimate > speed {
+        text.push_str("Estimate limited to the reported screen refresh rate.\n");
+    }
+    match layer.times.range(STILL..CALM).next_back() {
+        Some((longest, _)) => text.push_str(&format!(
             "{still} times it stood still for {STILL} ms or more, the longest about {longest} ms\n"
         )),
-        None => text.push_str("it never stood still\n"),
+        None if long == 0 => text.push_str("it never stood still\n"),
+        None => {}
     }
+    text.push_str(&excluded);
     if let Some(heat) = heat(after) {
         text.push_str(&format!("the phone is {heat}\n"));
     }
@@ -188,6 +236,9 @@ pub fn report(before: &str, after: &str, package: &str) -> Result<String, String
     } else {
         "SMOOTH."
     };
+    if long > 0 {
+        text.push_str("During movement only — ");
+    }
     text.push_str(verdict);
     Ok(text)
 }
@@ -237,7 +288,7 @@ mod tests {
     fn a_smooth_game() {
         let told = report(&game("16ms=100"), &game("16ms=500 17ms=200 1000ms=1"), GAME).unwrap();
         assert!(
-            told.starts_with("61 pictures a second while it moved (600 pictures;"),
+            told.starts_with("About 61 pictures a second while it moved (600 pictures;"),
             "{told}"
         );
         assert!(told.contains("the screen can show 120"), "{told}");
@@ -246,7 +297,44 @@ mod tests {
             "{told}"
         );
         assert!(!told.contains("NOT") && !told.contains("ALMOST"), "{told}");
-        assert!(told.contains("it never stood still"), "{told}");
+        assert!(told.contains("longest about 1000 ms"), "{told}");
+        assert!(!told.contains("never stood still"), "{told}");
+    }
+
+    #[test]
+    fn whole_milliseconds_cannot_exceed_the_known_screen_rate() {
+        let told = report("", &game("8ms=6837"), GAME).unwrap();
+        assert!(told.starts_with("About 120 pictures a second"), "{told}");
+        assert!(told.contains("limited to the reported"), "{told}");
+        assert!(told.contains("the screen can show 120"), "{told}");
+        let at_60 = game("16ms=300").replace("120 fps", "60.0 fps");
+        let told = report("", &at_60, GAME).unwrap();
+        assert!(told.starts_with("About 60 pictures a second"), "{told}");
+        let unknown = game("16ms=300").replace("120 fps", "unknown");
+        let told = report("", &unknown, GAME).unwrap();
+        assert!(told.contains("screen refresh rate unknown"), "{told}");
+    }
+
+    #[test]
+    fn idle_or_untimed_samples_do_not_produce_a_speed() {
+        for times in ["0ms=300", "500ms=9 1000ms=2", "0ms=6 16ms=1 600ms=3"] {
+            let err = report("", &game(times), GAME).unwrap_err();
+            assert!(err.contains("Too few timed pictures"), "{err}");
+        }
+    }
+
+    #[test]
+    fn pacing_uses_only_new_timed_frames_and_counts_exclusions() {
+        let before = game("0ms=10 8ms=200 500ms=8");
+        let after = game("0ms=12 8ms=294 25ms=1 33ms=5 500ms=9");
+        let told = report(&before, &after, GAME).unwrap();
+        assert!(told.contains("(100 pictures;"), "{told}");
+        assert!(told.contains("about 25 ms or less"), "{told}");
+        assert!(
+            told.contains("Gaps of 500 ms or more excluded from FPS: 1"),
+            "{told}"
+        );
+        assert!(told.contains("0 ms and excluded from FPS: 2"), "{told}");
     }
 
     #[test]

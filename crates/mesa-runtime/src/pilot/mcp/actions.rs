@@ -39,6 +39,8 @@ pub(super) enum Action {
     Input { tool: String, args: Value },
     /// Host-side pause in milliseconds (clamped to [`MAX_WAIT_MS`]).
     Wait(u64),
+    /// Watch for a visual cue and send at most one gesture locally.
+    React(super::reaction::Reaction),
 }
 
 /// Parse and validate a whole `run_actions` argument object up front, so
@@ -77,6 +79,9 @@ fn parse_action(item: &Value, inherited: &[(&str, Option<&Value>)]) -> Result<Ac
     let (Some((key, value)), None) = (entries.next(), entries.next()) else {
         return Err("must have exactly one key naming the action".to_owned());
     };
+    if key == "react" {
+        return super::reaction::Reaction::parse(value).map(Action::React);
+    }
     if key == "wait" || key == "wait_ms" {
         let ms = value
             .as_u64()
@@ -156,12 +161,12 @@ mod tests {
                 assert_eq!(tool, "draw_path");
                 assert_eq!(args["points"], json!([[1, 2], [3, 4]]));
             }
-            Action::Wait(_) => panic!("draw_path parsed as a wait"),
+            _ => panic!("draw_path parsed as a wait"),
         }
         // An action's own display_id wins over the batch default.
         match &actions[4] {
             Action::Input { args, .. } => assert_eq!(args["display_id"], 0),
-            Action::Wait(_) => panic!("swipe parsed as a wait"),
+            _ => panic!("swipe parsed as a wait"),
         }
         assert_eq!(actions[5], Action::Wait(250));
         assert_eq!(actions[6], Action::Wait(MAX_WAIT_MS));

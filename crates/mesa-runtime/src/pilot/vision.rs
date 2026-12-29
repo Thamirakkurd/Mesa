@@ -1,5 +1,7 @@
 //! Screenshot capture, Rust-side downscaling and JPEG/base64 staging.
 //!
+//! The Shizuku driver sends JPEGs directly for ordinary shots and stability
+//! checks. For precise grid overlays, high-resolution shots or no driver,
 //! `screencap -p` runs through the serialized pilot service on the Android
 //! host into a shell-owned tmp PNG, which is base64-framed back over the
 //! persistent shell and always removed device-side; the daemon decodes the
@@ -16,6 +18,7 @@ use image::{
 use mesa_core::now_ms;
 
 use super::framing::{decode_b64_stdout, new_marker};
+use super::hands::{Frame, HandsError};
 use super::{PilotCall, PilotService, CAPTURE_TIMEOUT};
 
 /// Width used when the caller does not ask for a specific one.
@@ -156,8 +159,7 @@ pub fn screencap_command(display_id: Option<u32>, tmp: &str) -> String {
 
 /// Capture a screenshot through the serialized pilot service.
 ///
-/// Runs under `rish_lock` via [`PilotService::run_with_timeout`], so a
-/// capture can never overlap (or be overlapped by) another host command.
+/// Both paths acquire the same host command slot before capturing.
 pub async fn capture_screenshot(
     service: &PilotService,
     call: &PilotCall,
@@ -178,8 +180,74 @@ pub async fn capture_screenshot_opts(
     quality: Option<u8>,
     grid: bool,
 ) -> Result<Screenshot, String> {
+    let limit = screenshot_width(max_width, false);
+    if !grid && limit < HIGH_RES_MAX_WIDTH {
+        let quality = clamp_quality(quality.unwrap_or(JPEG_QUALITY));
+        // FRAME reports its *scaled* size only. Zero requests the native pixels,
+        // even after a rotation. Never infer tap coordinates from an older frame.
+        if let Some(frame) = driver_frame(service, call, display_id, 0, quality).await? {
+            return stage_frame(frame, &service.screenshot_dir(), limit, quality);
+        }
+    }
     let png = capture_png(service, call, display_id).await?;
     encode_screenshot_opts(&png, &service.screenshot_dir(), max_width, quality, grid)
+}
+
+/// Capture without writing a PNG to the phone or sending it through the shell.
+/// The driver's FRAME checks app locks at capture time, including on other displays.
+async fn driver_frame(
+    service: &PilotService,
+    call: &PilotCall,
+    display_id: Option<u32>,
+    edge: u32,
+    quality: u8,
+) -> Result<Option<Frame>, String> {
+    if !service.driver().is_connected() {
+        return Ok(None);
+    }
+    call.ensure_live()?;
+    service.refuse_locked(call, display_id).await?;
+    let _guard = service.lock_shell(call).await?;
+    let Some(hands) = service.hands_on(display_id).filter(|h| h.has_shizuku()) else {
+        return Ok(None);
+    };
+    let frame = tokio::select! {
+        biased;
+        () = call.token.cancelled() => return Err(super::rish::CANCELLED.to_owned()),
+        frame = tokio::time::timeout(CAPTURE_TIMEOUT, hands.frame(edge, quality, display_id)) =>
+            frame.map_err(|_| "timed out waiting for a screenshot".to_owned())?,
+    };
+    call.ensure_live()?;
+    service.ensure_foreground_current(call)?;
+    match frame {
+        Ok(frame) => Ok(Some(frame)),
+        Err(HandsError::NotSent(_)) => Ok(None),
+        Err(HandsError::Refused(reason)) if reason == "screenshot unavailable" => Ok(None),
+        // In particular, never try the shell to get around a lock.
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+fn stage_frame(frame: Frame, dir: &Path, limit: u32, quality: u8) -> Result<Screenshot, String> {
+    let reader =
+        image::ImageReader::with_format(std::io::Cursor::new(&frame.jpeg), ImageFormat::Jpeg);
+    if frame.width <= limit {
+        // No resize. Keep the JPEG byte-for-byte, checking just its header.
+        let (w, h) = reader
+            .into_dimensions()
+            .map_err(|err| format!("invalid driver JPEG: {err}"))?;
+        if (w, h) != (frame.width, frame.height) {
+            return Err("driver JPEG size does not match the screen".to_owned());
+        }
+        return stage_jpeg(dir, &frame.jpeg, w, h, w, h);
+    }
+    let image = reader
+        .decode()
+        .map_err(|err| format!("cannot decode driver JPEG: {err}"))?;
+    if (image.width(), image.height()) != (frame.width, frame.height) {
+        return Err("driver JPEG size does not match the screen".to_owned());
+    }
+    encode_image(image, dir, limit, quality, false)
 }
 
 /// Raw PNG bytes of one `screencap`, framed back as base64.
@@ -216,9 +284,17 @@ pub async fn capture_thumbnail(
     call: &PilotCall,
     display_id: Option<u32>,
 ) -> Result<Vec<u8>, String> {
-    let png = capture_png(service, call, display_id).await?;
-    let image = image::load_from_memory_with_format(&png, ImageFormat::Png)
-        .map_err(|err| format!("cannot decode screenshot PNG: {err}"))?;
+    // Only a 32x32 comparison survives. Have the phone shrink the source before
+    // transmission, with some extra detail for the final grayscale downsample.
+    let (bytes, format) = match driver_frame(service, call, display_id, 240, JPEG_QUALITY).await? {
+        Some(frame) => (frame.jpeg, ImageFormat::Jpeg),
+        None => (
+            capture_png(service, call, display_id).await?,
+            ImageFormat::Png,
+        ),
+    };
+    let image = image::load_from_memory_with_format(&bytes, format)
+        .map_err(|err| format!("cannot decode screenshot: {err}"))?;
     Ok(super::burst::thumbnail(&image))
 }
 
@@ -245,7 +321,18 @@ pub fn encode_screenshot_opts(
 ) -> Result<Screenshot, String> {
     let image = image::load_from_memory_with_format(png, ImageFormat::Png)
         .map_err(|err| format!("cannot decode screenshot PNG: {err}"))?;
-    let limit = clamp_max_width(max_width.unwrap_or(DEFAULT_MAX_WIDTH));
+    let limit = screenshot_width(max_width, false);
+    let quality = clamp_quality(quality.unwrap_or(JPEG_QUALITY));
+    encode_image(image, screenshots_dir, limit, quality, grid)
+}
+
+fn encode_image(
+    image: image::DynamicImage,
+    screenshots_dir: &Path,
+    limit: u32,
+    quality: u8,
+    grid: bool,
+) -> Result<Screenshot, String> {
     let (width, height) = (image.width(), image.height());
     let (target_width, target_height) = scaled_size(width, height, limit);
     let scaled = if (target_width, target_height) == (width, height) {
@@ -258,7 +345,6 @@ pub fn encode_screenshot_opts(
         draw_grid(&mut rgb, width, height);
     }
     let mut jpeg: Vec<u8> = Vec::new();
-    let quality = clamp_quality(quality.unwrap_or(JPEG_QUALITY));
     let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, quality);
     encoder
         .encode(
@@ -268,14 +354,32 @@ pub fn encode_screenshot_opts(
             ExtendedColorType::Rgb8,
         )
         .map_err(|err| format!("cannot encode screenshot JPEG: {err}"))?;
+    stage_jpeg(
+        screenshots_dir,
+        &jpeg,
+        target_width,
+        target_height,
+        width,
+        height,
+    )
+}
+
+fn stage_jpeg(
+    screenshots_dir: &Path,
+    jpeg: &[u8],
+    target_width: u32,
+    target_height: u32,
+    width: u32,
+    height: u32,
+) -> Result<Screenshot, String> {
     std::fs::create_dir_all(screenshots_dir)
         .map_err(|err| format!("cannot create {}: {err}", screenshots_dir.display()))?;
     let staged_path = screenshots_dir.join(format!("cap-{}.jpg", now_ms()));
-    std::fs::write(&staged_path, &jpeg)
+    std::fs::write(&staged_path, jpeg)
         .map_err(|err| format!("cannot write {}: {err}", staged_path.display()))?;
     Ok(Screenshot {
         mime_type: "image/jpeg".to_owned(),
-        base64: STANDARD.encode(&jpeg),
+        base64: STANDARD.encode(jpeg),
         staged_path,
         width: target_width,
         height: target_height,
@@ -454,6 +558,53 @@ mod tests {
         assert_eq!(staged.get(1).copied(), Some(0xD8));
         let decoded = STANDARD.decode(&shot.base64).expect("base64");
         assert_eq!(decoded, staged);
+    }
+
+    fn native_frame() -> super::Frame {
+        let (width, height) = (320, 700);
+        let rgb = RgbImage::from_pixel(width, height, Rgb([30, 22, 100]));
+        let mut jpeg = Vec::new();
+        super::JpegEncoder::new_with_quality(&mut jpeg, 81)
+            .encode_image(&rgb)
+            .expect("encode native frame");
+        super::Frame {
+            width,
+            height,
+            jpeg,
+        }
+    }
+
+    #[test]
+    fn direct_shot_keeps_native_jpeg_when_it_fits() {
+        let dir = tempdir().unwrap();
+        let frame = native_frame();
+        let shot = super::stage_frame(frame.clone(), dir.path(), 720, 81).unwrap();
+        assert_eq!(std::fs::read(&shot.staged_path).unwrap(), frame.jpeg);
+        assert_eq!(STANDARD.decode(&shot.base64).unwrap(), frame.jpeg);
+        assert_eq!(shot.geometry().map_point(150, 450), (150, 450));
+    }
+
+    #[test]
+    fn direct_shot_maps_resized_portrait_taps_to_the_original_screen() {
+        let dir = tempdir().unwrap();
+        let shot = super::stage_frame(native_frame(), dir.path(), 240, 81).unwrap();
+        assert_eq!((shot.width, shot.height), (240, 525));
+        assert_eq!(shot.geometry().map_point(120, 450), (160, 600));
+        assert_eq!(
+            image::image_dimensions(shot.staged_path).unwrap(),
+            (240, 525)
+        );
+    }
+
+    #[test]
+    fn driver_size_mismatch_never_yields_wrong_tap_coordinates() {
+        let dir = tempdir().unwrap();
+        let mut frame = native_frame();
+        frame.height = 701;
+        for limit in [240, 720] {
+            assert!(super::stage_frame(frame.clone(), dir.path(), limit, 81).is_err());
+        }
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
     }
 
     #[test]

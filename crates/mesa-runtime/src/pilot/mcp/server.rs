@@ -858,7 +858,43 @@ impl PilotServer {
             self.service.refuse_locked(call, display_id).await?;
         }
         let resolved = self.resolve_text_target(name, args, call).await?;
-        let commands = self.input_commands(name, &resolved, display_id)?;
+        // Use the already connected Shizuku driver. The shell remains the path
+        // for unsupported durations or when the driver is not available.
+        let gesture = match name {
+            "tap" => Some(reaction::Gesture::Tap(self.target_point(&resolved)?)),
+            "swipe" => {
+                let point =
+                    |x, y| self.screen_point(args, required_i32(args, x)?, required_i32(args, y)?);
+                Some(reaction::Gesture::Swipe(
+                    point("x1", "y1")?,
+                    point("x2", "y2")?,
+                    optional_u32(args, "duration_ms"),
+                ))
+            }
+            _ => None,
+        };
+        let commands = if let Some(gesture) = gesture {
+            let command = gesture.command(display_id);
+            if gesture.direct() && self.service.driver().is_connected() {
+                let _slot = self.service.lock_shell(call).await?;
+                if let Some(hands) = self
+                    .service
+                    .hands_on(display_id)
+                    .filter(|h| h.has_shizuku())
+                {
+                    // Never replay a gesture after a lost or refused answer.
+                    let start = Instant::now();
+                    gesture.send(&hands, display_id, call).await?;
+                    return Ok(vec![format!(
+                        "{command} -> driver ({} ms)",
+                        start.elapsed().as_millis()
+                    )]);
+                }
+            }
+            vec![command]
+        } else {
+            self.input_commands(name, &resolved, display_id)?
+        };
         let mut lines: Vec<String> = Vec::new();
         for (index, command) in commands.iter().enumerate() {
             let result = self.run_input_command(call, command).await?;
@@ -1038,6 +1074,11 @@ impl PilotServer {
                 ));
             }
             match action {
+                actions::Action::React(rule) => {
+                    let result = rule.run(&self.service, call, display_id).await.map_err(|e|
+                        format!("{}\n{step}. react FAILED: {e}\nstopped at action {step} of {total}; nothing after it ran", lines.join("\n")))?;
+                    lines.push(format!("{step}. {result}"));
+                }
                 actions::Action::Wait(ms) => {
                     tokio::select! {
                         biased;
@@ -1223,10 +1264,6 @@ impl PilotServer {
         display_id: Option<u32>,
     ) -> Result<Vec<String>, String> {
         match name {
-            "tap" => {
-                let (x, y) = self.target_point(args)?;
-                Ok(vec![input::tap_command(x, y, display_id)])
-            }
             "long_press" => {
                 let (x, y) = self.target_point(args)?;
                 let duration = optional_u32(args, "duration_ms");
@@ -1245,23 +1282,6 @@ impl PilotServer {
                             .ok_or_else(|| "draw_path stroke has no points".to_owned())
                     })
                     .collect()
-            }
-            "swipe" => {
-                let x1 = required_i32(args, "x1")?;
-                let y1 = required_i32(args, "y1")?;
-                let x2 = required_i32(args, "x2")?;
-                let y2 = required_i32(args, "y2")?;
-                let (x1, y1) = self.screen_point(args, x1, y1)?;
-                let (x2, y2) = self.screen_point(args, x2, y2)?;
-                let command = input::swipe_command(
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    optional_u32(args, "duration_ms"),
-                    display_id,
-                );
-                Ok(vec![command])
             }
             "type_text" => {
                 let text = args.get("text").and_then(Value::as_str).unwrap_or("");

@@ -467,14 +467,16 @@ pub(super) fn input_tool_specs() -> Vec<ToolSpec> {
              {\"type_text\":{...} or \"text\"}, {\"press_key\":\"BACK\" or {...}} or \
              {\"wait\":ms}, using the same arguments as the single tools. display_id and \
              from_screenshot set here apply to every action; screenshot_after / \
-             snapshot_after verify once at the end.",
+             snapshot_after verify once at the end. For local visual reactions use \
+             {\"react\":{\"package\":\"com.example.app\",\"timeout_ms\":2000,\"rules\":[{\"area\":[0,0,500,500],\"rgb\":[255,80,20],\"tolerance\":30,\"min_percent\":10,\"swipe\":[500,700,500,300,95]}]}}. \
+             With Shizuku, the first matching rule sends one gesture. Timeout or app mismatch stops the batch.",
             with_screenshot_after(json!({
                 "actions": {
                     "type": "array",
                     "minItems": 1,
                     "maxItems": 60,
                     "items": {"type": "object"},
-                    "description": "Ordered one-key action objects.",
+                    "description": "Ordered one-key action objects. react watches 1..8 rules for 1..10000 ms. All react coordinates are thousandths of the display, independent of from_screenshot. area is [left,top,right,bottom] (exclusive end up to 1000). rgb is 0..255, tolerance 0..100 per channel, min_percent 1..100. Give each rule tap:[x,y] or swipe:[x1,y1,x2,y2,ms] (points 0..999, duration 20..500 ms).",
                 },
                 "from_screenshot": from_screenshot_property(),
                 "display_id": display_id_property(),

@@ -19,6 +19,7 @@ use crate::util::args::{optional_i32, optional_str, optional_u32, required_str};
 
 mod actions;
 mod notices;
+mod reaction;
 mod server;
 mod specs;
 

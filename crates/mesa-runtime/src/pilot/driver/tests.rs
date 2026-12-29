@@ -61,6 +61,16 @@ async fn joined(
     commands: impl Fn(&str) -> Vec<u8> + Send + 'static,
     frames: impl Fn(&str) -> Vec<u8> + Send + 'static,
 ) -> (Arc<DriverClient>, TcpStream) {
+    let client = Arc::new(DriverClient::new(Arc::new(NoShell), "com.thamir.mesa"));
+    let events = attach(&client, commands, frames).await;
+    (client, events)
+}
+
+async fn attach(
+    client: &DriverClient,
+    commands: impl Fn(&str) -> Vec<u8> + Send + 'static,
+    frames: impl Fn(&str) -> Vec<u8> + Send + 'static,
+) -> TcpStream {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
     let port = listener.local_addr().expect("addr").port();
     let accepted = tokio::spawn(async move {
@@ -72,9 +82,8 @@ async fn joined(
     tokio::spawn(serve(connect(port, "token frames").await, frames));
     let events = connect(port, "token events").await;
     tokio::spawn(run_commands(connect(port, "token shell").await));
-    let client = Arc::new(DriverClient::new(Arc::new(NoShell), "com.thamir.mesa"));
     client.adopt(accepted.await.expect("join"));
-    (client, events)
+    events
 }
 
 fn none(_: &str) -> Vec<u8> {
@@ -301,4 +310,206 @@ async fn the_driver_starts_once_and_stays_stopped() {
     client.revive();
     tokio::task::yield_now().await;
     assert_eq!(shell.starts.load(Ordering::Relaxed), 1);
+}
+
+mod reactions {
+    use super::*;
+    use crate::pilot::{mcp::PilotServer, PilotService};
+    use serde_json::{json, Value};
+
+    const TREE: &[u8] = b"TREE {\"pkg\":\"org.example.timer\",\"w\":1000,\"h\":2000}\n";
+
+    fn frame(red: bool) -> Vec<u8> {
+        let rgb = if red { [255, 0, 0] } else { [0, 0, 255] };
+        let picture = image::RgbImage::from_pixel(20, 40, image::Rgb(rgb));
+        let mut jpeg = vec![];
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .encode_image(&picture)
+            .unwrap();
+        [format!("FRAME 20 40 {}\n", jpeg.len()).into_bytes(), jpeg].concat()
+    }
+
+    fn rules() -> Value {
+        json!({"react":{"package":"org.example.timer","timeout_ms":2000,"rules":[
+            {"area":[0,0,500,500],"rgb":[0,255,0],"tolerance":25,"min_percent":80,"tap":[500,500]},
+            {"area":[500,0,1000,500],"rgb":[255,0,0],"tolerance":25,"min_percent":80,"swipe":[500,700,800,700,95]}
+        ]}})
+    }
+
+    async fn batch(service: Arc<PilotService>, actions: Value) -> Value {
+        let server = PilotServer::new(service);
+        let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"run_actions","arguments":{"actions":actions}}});
+        let result = server.handle_line(&request.to_string()).await.unwrap();
+        serde_json::from_str::<Value>(&result).unwrap()["result"].clone()
+    }
+
+    fn service() -> Arc<PilotService> {
+        Arc::new(PilotService::with_runner(
+            std::path::Path::new("."),
+            "com.thamir.mesa",
+            Arc::new(NoShell),
+        ))
+    }
+
+    #[tokio::test]
+    async fn ordinary_input_and_a_live_cue_go_directly_to_the_driver() {
+        let pilot = service();
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let seen = sent.clone();
+        let seq = AtomicUsize::new(0);
+        let _events = attach(
+            &pilot.driver(),
+            move |line| {
+                if line == "TREE 0" {
+                    return TREE.to_vec();
+                }
+                seen.lock().unwrap().push(line.to_owned());
+                b"OK\n".to_vec()
+            },
+            move |_| frame(seq.fetch_add(1, Ordering::Relaxed) > 0),
+        )
+        .await;
+        let got=batch(pilot,json!([{"tap":{"x":4,"y":5}},{"swipe":{"x1":1,"y1":2,"x2":3,"y2":4,"display_id":2}},rules()])).await;
+        assert_eq!(got["isError"], false, "{got}");
+        assert!(
+            got.to_string().contains("rule 2 matched in 2 frame"),
+            "{got}"
+        );
+        assert_eq!(
+            *sent.lock().unwrap(),
+            [
+                "TAP 4 5 0",
+                "SWIPE 1 2 3 4 300 2",
+                "SWIPE 500 1400 800 1400 95 0"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn another_app_after_the_match_prevents_this_and_later_touches() {
+        let pilot = service();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let _events = attach(
+            &pilot.driver(),
+            move |_| {
+                if seen.fetch_add(1, Ordering::Relaxed) == 0 {
+                    TREE.to_vec()
+                } else {
+                    b"TREE {\"pkg\":\"org.another.app\",\"w\":1000,\"h\":2000}\n".to_vec()
+                }
+            },
+            |_| frame(true),
+        )
+        .await;
+        let got = batch(pilot, json!([rules(),{"tap":{"x":4,"y":5}}])).await;
+        assert!(got.to_string().contains("target app"), "{got}");
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+    }
+
+    /// Answers with a cue at once, but only after `slow` pictures that came too late.
+    async fn late_pictures(slow: usize, timeout_ms: u32) -> (Value, Vec<String>) {
+        let pilot = service();
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let seen = sent.clone();
+        let count = AtomicUsize::new(0);
+        let _events = attach(
+            &pilot.driver(),
+            move |line| {
+                if line == "TREE 0" {
+                    return TREE.to_vec();
+                }
+                seen.lock().unwrap().push(line.to_owned());
+                b"OK\n".to_vec()
+            },
+            move |_| {
+                if count.fetch_add(1, Ordering::Relaxed) < slow {
+                    std::thread::sleep(Duration::from_millis(170));
+                }
+                frame(true)
+            },
+        )
+        .await;
+        let mut rule = rules();
+        rule["react"]["timeout_ms"] = json!(timeout_ms);
+        let got = batch(pilot, json!([rule])).await;
+        let sent = sent.lock().unwrap().clone();
+        (got, sent)
+    }
+
+    #[tokio::test]
+    async fn a_late_picture_is_looked_at_again_and_touched_once() {
+        let (got, sent) = late_pictures(1, 5000).await;
+        assert_eq!(got["isError"], false, "{got}");
+        assert!(got.to_string().contains("too old"), "{got}");
+        assert_eq!(sent, ["SWIPE 500 1400 800 1400 95 0"]);
+    }
+
+    #[tokio::test]
+    async fn a_phone_that_is_always_late_is_never_touched_and_told_why() {
+        let (got, sent) = late_pictures(usize::MAX, 500).await;
+        assert_eq!(got["isError"], true, "{got}");
+        assert!(
+            got.to_string().contains("timed out before a gesture"),
+            "{got}"
+        );
+        assert!(got.to_string().contains("too old"), "{got}");
+        assert!(sent.is_empty(), "{sent:?}");
+    }
+
+    #[tokio::test]
+    async fn bad_rule_never_runs_the_first_tap() {
+        let mut rule = rules();
+        rule["react"]["rules"][1]["area"] = json!([450, 0, 25, 500]);
+        let got = batch(service(), json!([{"tap":{"x":4,"y":5}},rule])).await;
+        assert!(got.to_string().contains("action 2: react needs"), "{got}");
+    }
+
+    #[tokio::test]
+    async fn no_match_times_out_without_any_touch() {
+        let pilot = service();
+        let _events = attach(
+            &pilot.driver(),
+            |line| {
+                assert_eq!(line, "TREE 0");
+                TREE.to_vec()
+            },
+            |_| frame(false),
+        )
+        .await;
+        let mut rule = rules();
+        rule["react"]["timeout_ms"] = json!(100);
+        let got = batch(pilot, json!([rule])).await;
+        assert!(
+            got.to_string().contains("timed out before a gesture"),
+            "{got}"
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_during_observation_drops_pending_gestures() {
+        let pilot = service();
+        let signal = Arc::new(tokio::sync::Notify::new());
+        let hit = signal.clone();
+        let _events = attach(
+            &pilot.driver(),
+            |line| {
+                assert_eq!(line, "TREE 0");
+                TREE.to_vec()
+            },
+            move |_| {
+                hit.notify_one();
+                frame(false)
+            },
+        )
+        .await;
+        let task = tokio::spawn(batch(pilot.clone(), json!([rules(),{"tap":{"x":4,"y":5}}])));
+        tokio::time::timeout(Duration::from_secs(3), signal.notified())
+            .await
+            .unwrap();
+        assert!(pilot.stop_active());
+        let got = task.await.unwrap();
+        assert!(got.to_string().contains("stopped"), "{got}");
+    }
 }
