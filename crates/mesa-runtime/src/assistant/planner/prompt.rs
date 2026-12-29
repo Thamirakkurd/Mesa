@@ -232,6 +232,13 @@ pub fn build_turn_prompt(turn: u32, screen: &str, feedback: &str, user_text: &[S
             prompt.push_str(text);
             prompt.push('\n');
         }
+        if let Some(hint) = user_text
+            .iter()
+            .find_map(|t| compact::reply_language_hint(t))
+        {
+            prompt.push_str(hint);
+            prompt.push('\n');
+        }
     }
     prompt
 }

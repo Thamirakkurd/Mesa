@@ -1287,3 +1287,18 @@ fn numbers_are_pressed_on_a_pad() {
     pad[0].password = true;
     assert_eq!(keys("5", &pad), None, "never a secret");
 }
+
+#[test]
+fn non_latin_questions_and_reply_language_hints() {
+    assert!(is_question("ئێستا چ دەبینیت لەسەر شاشە؟"));
+    assert!(is_question("ما هذا؟"));
+    assert_eq!(
+        reply_language_hint("ئێستا چ دەبینیت لەسەر شاشە؟"),
+        Some("Reply inside done \"...\" in Central Kurdish (Sorani, Arabic script).")
+    );
+    assert_eq!(
+        reply_language_hint("مرحبا"),
+        Some("Reply inside done \"...\" in the same language and script as Task.")
+    );
+    assert_eq!(reply_language_hint("open facebook"), None);
+}

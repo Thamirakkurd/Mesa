@@ -757,7 +757,29 @@ pub fn user_prompt(screen: &CompactScreen, earlier: &str, task: &str, progress: 
     } else if is_question(task) {
         out.push_str("\nAnswer with done if the list shows it.");
     }
+    if let Some(hint) = reply_language_hint(task) {
+        out.push('\n');
+        out.push_str(hint);
+    }
     out
+}
+
+/// Remind small on-phone models right beside the task when the user spoke or typed
+/// a non-Latin language (like Sorani Kurdish or Arabic), so English few-shot examples
+/// do not pull `done "..."` back into English.
+pub fn reply_language_hint(task: &str) -> Option<&'static str> {
+    if task
+        .chars()
+        .any(|c| matches!(c, 'ە' | 'ۆ' | 'ێ' | 'ڵ' | 'ڕ' | 'ڤ'))
+    {
+        return Some("Reply inside done \"...\" in Central Kurdish (Sorani, Arabic script).");
+    }
+    if task.chars().any(|c| {
+        c.is_alphabetic() && !c.is_ascii_alphabetic() && !matches!(c, '\u{00C0}'..='\u{024F}')
+    }) {
+        return Some("Reply inside done \"...\" in the same language and script as Task.");
+    }
+    None
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -882,7 +904,7 @@ pub fn is_question(task: &str) -> bool {
     let words = words(task);
     let mut words = words.iter().map(String::as_str);
     let Some(first) = words.next().filter(|first| ASKS.contains(first)) else {
-        return task.trim_end().ends_with('?');
+        return task.trim_end().ends_with(['?', '؟', '？']);
     };
     // "can you open maps" and "do not allow it" are requests.
     match (first, words.next()) {
