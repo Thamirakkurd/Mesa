@@ -76,6 +76,21 @@ impl TranscriptRuntime {
         *self.launcher.lock().unwrap_or_else(PoisonError::into_inner) = Some(launcher);
     }
 
+    /// Snapshot `(data_dir, launcher)` when the Ubuntu guest is ready.
+    pub fn guest_runtime(&self) -> Option<(PathBuf, ShellLauncher)> {
+        let data_dir = self
+            .data_dir
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
+        let launcher = self
+            .launcher
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()?;
+        Some((data_dir, launcher))
+    }
+
     /// Mirror Gemini or OpenAI API keys for optional cloud audio fallback.
     pub fn set_api_key(&self, provider_id: &str, value: &str) {
         let clean = value.trim().to_owned();

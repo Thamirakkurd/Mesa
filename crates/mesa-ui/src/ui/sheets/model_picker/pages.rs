@@ -10,13 +10,13 @@ use mesa_proto::{
 use super::orchestrator::{
     chat_model_parts, pipeline_label, role_options, set_slot, slot_value, split_role_option, update,
 };
-use super::rows::{model_count_label, pick_groups};
-use super::single::pick_row;
+use super::rows::{model_count_label, pick_groups, PickRow};
 use super::table::prune_stale_seats;
 use super::{Page, Role};
 use crate::model::{seat_value, AppModel};
 use crate::ui::kit::icons::{Icon, IconName};
 use crate::ui::kit::parts::{EffortDots, FieldLabel, Group, GroupNote, Row, RowEnd};
+use crate::ui::shell::nav::{Nav, SettingsPage};
 use crate::ui::shell::overlay::Overlay;
 
 /// What picking one effort dot does.
@@ -149,12 +149,106 @@ pub fn EffortPage(app: Signal<AppModel>) -> Element {
     }
 }
 
+/// Connected providers/CLIs for choosing the Orchestrator Lead model.
+#[component]
+pub fn LeadModelPage(
+    app: Signal<AppModel>,
+    mut overlay: Signal<Overlay>,
+    mut page: Signal<Page>,
+) -> Element {
+    let nav = use_context::<Nav>();
+    let groups = pick_groups(&app.read());
+    let active_provider = app.read().selection.provider_id.clone();
+    let active_label = app.read().selection_label();
+    rsx! {
+        div { class: "kit-page",
+            if groups.is_empty() {
+                div { class: "kit-spacer" }
+                Group {
+                    Row {
+                        label: "Connect a provider".to_owned(),
+                        sub: "Add an API key, a local model or a CLI to get started.".to_owned(),
+                        end: RowEnd::Chevron,
+                        on_tap: move |_| {
+                            overlay.set(Overlay::None);
+                            nav.open_settings(app, SettingsPage::Providers);
+                        },
+                    }
+                }
+            } else {
+                FieldLabel { text: "Connected".to_owned() }
+                Group {
+                    for group in groups {
+                        {
+                            let provider_id = group.provider_id.clone();
+                            let title = group.label.clone();
+                            let count = model_count_label(group.rows.len());
+                            let sub = if provider_id == active_provider {
+                                format!("Active · {active_label}")
+                            } else {
+                                String::new()
+                            };
+                            rsx! {
+                                Row {
+                                    key: "{provider_id}",
+                                    label: title.clone(),
+                                    sub,
+                                    value: count,
+                                    end: RowEnd::Chevron,
+                                    on_tap: move |_| page.set(Page::LeadProvider {
+                                        provider_id: provider_id.clone(),
+                                        title: title.clone(),
+                                    }),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn provider_pick_row(
+    mut app: Signal<AppModel>,
+    mut overlay: Signal<Overlay>,
+    mut page: Signal<Page>,
+    row: PickRow,
+    close_on_pick: bool,
+) -> Element {
+    let provider = row.provider.clone();
+    let slug = row.slug.clone();
+    let end = if row.selected {
+        RowEnd::Check
+    } else {
+        RowEnd::None
+    };
+    rsx! {
+        Row {
+            key: "{provider}::{slug}",
+            label: row.label.clone(),
+            sub: row.sub.clone(),
+            end,
+            on_tap: move |_| {
+                app.write().select_model(&provider, &slug);
+                if close_on_pick {
+                    overlay.set(Overlay::None);
+                } else {
+                    page.set(Page::Root);
+                }
+            },
+        }
+    }
+}
+
 /// Clean base model names for one selected provider or CLI harness.
 #[component]
 pub fn ProviderModelsPage(
     app: Signal<AppModel>,
     overlay: Signal<Overlay>,
+    page: Signal<Page>,
     provider_id: String,
+    close_on_pick: bool,
 ) -> Element {
     let mut query = use_signal(String::new);
     let mut unfolded = use_signal(|| false);
@@ -206,7 +300,7 @@ pub fn ProviderModelsPage(
                 div { class: "kit-spacer" }
                 Group {
                     for row in rows {
-                        {pick_row(app, overlay, row)}
+                        {provider_pick_row(app, overlay, page, row, close_on_pick)}
                     }
                 }
             }
@@ -230,7 +324,7 @@ pub fn ProviderModelsPage(
                         FieldLabel { text: title.to_owned() }
                         Group {
                             for row in rows {
-                                {pick_row(app, overlay, row)}
+                                {provider_pick_row(app, overlay, page, row, close_on_pick)}
                             }
                         }
                     }

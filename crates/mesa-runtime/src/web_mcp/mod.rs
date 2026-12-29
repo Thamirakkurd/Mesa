@@ -7,6 +7,7 @@
 
 pub mod mcp;
 pub mod transcript;
+pub mod watch;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -165,6 +166,11 @@ impl WebMcpService {
         self.transcript.set_launcher(launcher);
     }
 
+    /// Snapshot `(data_dir, launcher)` for guest `ffmpeg` video/audio work.
+    pub fn guest_runtime(&self) -> Option<(std::path::PathBuf, crate::shell::ShellLauncher)> {
+        self.transcript.guest_runtime()
+    }
+
     /// Mirror Gemini or OpenAI keys for optional cloud audio transcription fallback.
     pub fn set_api_key(&self, provider_id: &str, value: &str) {
         self.transcript.set_api_key(provider_id, value);
@@ -304,21 +310,30 @@ impl WebMcpService {
             "args": args,
         })
         .to_string();
+        struct PendingGuard<'a> {
+            svc: &'a WebMcpService,
+            req_id: String,
+        }
+        impl Drop for PendingGuard<'_> {
+            fn drop(&mut self) {
+                self.svc.remove_pending(&self.req_id);
+            }
+        }
+        let _pending_guard = PendingGuard {
+            svc: self,
+            req_id: req_id.clone(),
+        };
         if let Err(err) = self.transport.host_request("web_mcp_rpc", &body) {
-            self.remove_pending(&req_id);
             return Err(format!("could not reach {} WebView: {err}", site.label()));
         }
         let outcome = match tokio::time::timeout(RPC_TIMEOUT, rx).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(format!("{} WebView closed before answering", site.label())),
-            Err(_) => {
-                self.remove_pending(&req_id);
-                Err(format!(
-                    "{} timed out — open {} in Mesa's MCP menu if sign-in or verification is needed",
-                    site.label(),
-                    site.label()
-                ))
-            }
+            Err(_) => Err(format!(
+                "{} timed out — open {} in Mesa's MCP menu if sign-in or verification is needed",
+                site.label(),
+                site.label()
+            )),
         };
         if let (Err(err), Some(gate)) = (&outcome, gate_guard.as_mut()) {
             if is_account_safety_error(err) {

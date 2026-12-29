@@ -289,7 +289,6 @@ enum BridgeRoute {
     Pilot,
     Tasks(crate::own_tasks::DeskLink),
     Kling(String, u32, Arc<KlingService>),
-    WebMcp(WebMcpSite, u32, String, Arc<WebMcpService>),
 }
 
 /// Serve one guest connection until it closes or goes idle.
@@ -351,13 +350,23 @@ async fn serve_connection(
                 return;
             }
         },
-        BridgeAuth::WebMcp(site, depth, mode) => match web_mcp {
-            Some(web_mcp) => BridgeRoute::WebMcp(site, depth, mode, web_mcp),
-            None => {
+        BridgeAuth::WebMcp(site, depth, mode) => {
+            let Some(web_mcp) = web_mcp else {
                 let _ = write_half.shutdown().await;
                 return;
-            }
-        },
+            };
+            serve_web_mcp_connection(
+                reader,
+                write_half,
+                site,
+                depth,
+                mode,
+                web_mcp,
+                TASKS_IDLE_TIMEOUT,
+            )
+            .await;
+            return;
+        }
         BridgeAuth::Agents(chat, depth) => {
             let Some(agents) = agents else {
                 let _ = write_half.shutdown().await;
@@ -383,9 +392,7 @@ async fn serve_connection(
     };
     // A model may think for long before it wants to wake up again.
     let idle = match route {
-        BridgeRoute::Tasks(_) | BridgeRoute::Kling(..) | BridgeRoute::WebMcp(..) => {
-            TASKS_IDLE_TIMEOUT
-        }
+        BridgeRoute::Tasks(_) | BridgeRoute::Kling(..) => TASKS_IDLE_TIMEOUT,
         BridgeRoute::Pilot => IDLE_TIMEOUT,
     };
     loop {
@@ -414,13 +421,6 @@ async fn serve_connection(
                     kling_mcp::handle_line(line.trim(), chat, kling).await
                 }
             }
-            BridgeRoute::WebMcp(site, depth, mode, svc) => {
-                if *depth > 0 && mode != "research" {
-                    handle_disabled_delegate_line(line.trim(), site.server_name())
-                } else {
-                    web_mcp_proto::handle_line(line.trim(), *site, svc).await
-                }
-            }
             BridgeRoute::Pilot => server.handle_line(line.trim()).await,
         };
         let Some(response) = response else {
@@ -435,6 +435,137 @@ async fn serve_connection(
         if write_half.flush().await.is_err() {
             return;
         }
+    }
+}
+
+/// Serve a persistent `mesa-youtube`/`mesa-x`/`mesa-reddit` connection with
+/// `notifications/cancelled` and disconnect cancellation so long video-watch
+/// calls drop immediately (killing guest `ffmpeg` and removing temp files).
+async fn serve_web_mcp_connection(
+    mut reader: BufReader<OwnedReadHalf>,
+    mut write_half: OwnedWriteHalf,
+    site: WebMcpSite,
+    depth: u32,
+    mode: String,
+    svc: Arc<WebMcpService>,
+    idle: Duration,
+) {
+    let (out_tx, mut out_rx) = unbounded_channel::<String>();
+    let conn_cancel = CancellationToken::new();
+    let writer_cancel = conn_cancel.clone();
+    let mut writer = tokio::spawn(async move {
+        while let Some(response) = out_rx.recv().await {
+            if write_half.write_all(response.as_bytes()).await.is_err()
+                || write_half.write_all(b"\n").await.is_err()
+                || write_half.flush().await.is_err()
+            {
+                writer_cancel.cancel();
+                return;
+            }
+        }
+        let _ = write_half.shutdown().await;
+    });
+
+    let in_flight: Arc<Mutex<HashMap<String, CancellationToken>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut clean_eof = false;
+    loop {
+        buffer.clear();
+        let read = tokio::select! {
+            biased;
+            _ = conn_cancel.cancelled() => break,
+            res = tokio::time::timeout(idle, reader.read_until(b'\n', &mut buffer)) => res,
+        };
+        match read {
+            Ok(Ok(0)) => {
+                clean_eof = true;
+                break;
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                log::debug!("mesa-pilot web_mcp bridge read failed: {err}");
+                break;
+            }
+            Err(_) => break,
+        }
+        if buffer.len() > MAX_LINE_BYTES {
+            log::warn!("mesa-pilot web_mcp bridge dropped an oversized request");
+            continue;
+        }
+        let line = String::from_utf8_lossy(&buffer).trim().to_owned();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(req) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        let method = req.get("method").and_then(serde_json::Value::as_str);
+        if method == Some("notifications/cancelled") {
+            if let Some(req_id) = req
+                .get("params")
+                .and_then(|p| p.get("requestId"))
+                .filter(|v| !v.is_null())
+            {
+                let key = req_id.to_string();
+                if let Some(tok) = in_flight
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&key)
+                {
+                    tok.cancel();
+                }
+            }
+            continue;
+        }
+        let req_id_key = req
+            .get("id")
+            .filter(|v| !v.is_null())
+            .map(ToString::to_string);
+        let req_cancel = conn_cancel.child_token();
+        if let Some(ref key) = req_id_key {
+            in_flight
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key.clone(), req_cancel.clone());
+        }
+        let mode = mode.clone();
+        let svc = Arc::clone(&svc);
+        let out_tx = out_tx.clone();
+        let in_flight = Arc::clone(&in_flight);
+        tokio::spawn(async move {
+            let response = if depth > 0 && mode != "research" {
+                handle_disabled_delegate_line(&line, site.server_name())
+            } else {
+                tokio::select! {
+                    biased;
+                    _ = req_cancel.cancelled() => None,
+                    resp = web_mcp_proto::handle_line(&line, site, &svc) => resp,
+                }
+            };
+            if let Some(key) = req_id_key {
+                in_flight
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&key);
+            }
+            if let Some(resp) = response {
+                let _ = out_tx.send(resp);
+            }
+        });
+    }
+    drop(out_tx);
+    if clean_eof {
+        if tokio::time::timeout(Duration::from_secs(2), &mut writer)
+            .await
+            .is_err()
+        {
+            conn_cancel.cancel();
+            let _ = writer.await;
+        }
+    } else {
+        conn_cancel.cancel();
+        let _ = writer.await;
     }
 }
 
@@ -1113,5 +1244,84 @@ mod tests {
             .as_str()
             .expect("text");
         assert!(text12.contains("Final answer from Codex"), "{text12}");
+    }
+
+    #[tokio::test]
+    async fn web_mcp_bridge_cancels_in_flight_request_cleanly() {
+        let dir = tempfile::tempdir().expect("a folder");
+        let pilot = Arc::new(PilotService::new(dir.path(), "com.thamir.mesa"));
+        let transport = Arc::new(crate::transport::RecordingTransport::new());
+        let web_mcp = Arc::new(WebMcpService::new(Arc::clone(&transport) as _));
+        let (desk, _asks) = DeskPort::new();
+        let port = start_pilot_bridge_full(
+            Arc::clone(&pilot),
+            desk,
+            None,
+            None,
+            Some(Arc::clone(&web_mcp)),
+            None,
+            Arc::default(),
+        )
+        .await
+        .expect("a port");
+
+        let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .expect("connect");
+        let (read_half, mut write_half) = stream.into_split();
+        let mut stdout = BufReader::new(read_half);
+
+        let auth = serde_json::json!({
+            BRIDGE_AUTH_KEY: pilot.bridge_token(),
+            WEB_MCP_KEY: "reddit",
+            DEPTH_KEY: 0,
+            DELEGATE_MODE_KEY: "",
+        });
+        write_half
+            .write_all(format!("{auth}\n").as_bytes())
+            .await
+            .expect("auth");
+
+        // Start a reddit_video_watch call that waits on a WebView RPC, then cancel it.
+        let watch_req = r#"{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"reddit_video_watch","arguments":{"url_or_id":"1ykx7wp"}}}"#;
+        write_half
+            .write_all(format!("{watch_req}\n").as_bytes())
+            .await
+            .expect("write watch");
+        write_half.flush().await.expect("flush");
+
+        // Wait briefly for the WebView RPC to be emitted.
+        for _ in 0..20 {
+            if !transport.host_requests().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!transport.host_requests().is_empty());
+
+        // Cancel id 20 and follow up with reddit_account (id 21).
+        let cancel = r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":20,"reason":"user stop"}}"#;
+        let acct = r#"{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"reddit_account","arguments":{}}}"#;
+        write_half
+            .write_all(format!("{cancel}\n{acct}\n").as_bytes())
+            .await
+            .expect("write cancel + acct");
+        write_half.flush().await.expect("flush");
+
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(2), stdout.read_line(&mut line))
+            .await
+            .expect("account call responds without waiting for cancelled watch")
+            .expect("read");
+        let resp21: serde_json::Value = serde_json::from_str(&line).expect("json 21");
+        assert_eq!(resp21["id"], 21);
+        assert_eq!(resp21["result"]["isError"], false);
+
+        // Late completion of the cancelled RPC must be ignored cleanly.
+        let req_payload: serde_json::Value =
+            serde_json::from_str(&transport.host_requests()[0].1).expect("rpc json");
+        let req_id = req_payload["id"].as_str().expect("id");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!web_mcp.complete_rpc(req_id, true, "{}".to_owned()));
     }
 }

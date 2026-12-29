@@ -197,8 +197,9 @@ pub fn OrchestratorBody(app: Signal<AppModel>, mut page: Signal<Page>) -> Elemen
         .clone()
         .filter(|note| note.scope == "sections");
     let (lead_name, lead_effort) = chat_model_parts(&app.read());
+    let active_provider = app.read().selection.provider_id.clone();
     let lead_sub = if lead_name.is_empty() {
-        "Pick a model in the Single tab first".to_owned()
+        "Choose a model".to_owned()
     } else {
         lead_name
     };
@@ -217,10 +218,18 @@ pub fn OrchestratorBody(app: Signal<AppModel>, mut page: Signal<Page>) -> Elemen
             Group {
                 Row {
                     label: "Lead model".to_owned(),
-                    sub: lead_sub,
-                    value: lead_effort,
+                    sub: lead_sub.clone(),
                     end: RowEnd::Chevron,
-                    on_tap: move |_| page.set(Page::Effort),
+                    on_tap: move |_| page.set(Page::LeadModel),
+                }
+                if !lead_effort.is_empty() && !active_provider.is_empty() {
+                    Row {
+                        label: "Effort".to_owned(),
+                        sub: lead_sub,
+                        value: lead_effort,
+                        end: RowEnd::Chevron,
+                        on_tap: move |_| page.set(Page::Effort),
+                    }
                 }
             }
             GroupNote {
