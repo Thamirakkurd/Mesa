@@ -200,6 +200,11 @@ fn is_off_screen(bounds: (i32, i32, i32, i32), screen: Option<(i32, i32, i32, i3
     right <= s_left || left >= s_right || bottom <= s_top || top >= s_bottom
 }
 
+/// Whether an element is the frame of a web page: Android's own, or Chrome's.
+pub fn is_web_page(element: &UiElement) -> bool {
+    element.class_name.contains("WebView") || element.label() == "Web View"
+}
+
 /// Whether a parsed snapshot is just a bare WebView shell whose Chromium
 /// AXTree has not yet woken up (at most 2 nodes, at least one `WebView`,
 /// and no labelled elements).

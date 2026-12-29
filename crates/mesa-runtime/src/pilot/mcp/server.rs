@@ -230,7 +230,47 @@ impl PilotServer {
         };
         match result {
             Ok(outcome) => outcome,
+            Err(err) if name == "wait_for_ui" || self.waited_for_label(name, args) => {
+                self.failure(err, args, call).await
+            }
             Err(err) => ToolOutcome::error(err),
+        }
+    }
+
+    /// Whether this call looks for a label by itself.
+    fn waited_for_label(&self, name: &str, args: &Value) -> bool {
+        matches!(name, "tap" | "long_press") && optional_str(args, "text").is_some()
+    }
+
+    /// A failure together with what is on the screen, so that the next call can already be
+    /// the right one. Without a picture (a stop, a locked app) only the reason is told.
+    async fn failure(&self, reason: String, args: &Value, call: &PilotCall) -> ToolOutcome {
+        if call.is_cancelled() {
+            return ToolOutcome::error(reason);
+        }
+        let shot = async {
+            let _guard = self.service.begin_capture_for(call).await?;
+            let width = optional_u32(args, "max_width").unwrap_or(FAILURE_WIDTH);
+            vision::capture_screenshot_opts(
+                &self.service,
+                call,
+                optional_u32(args, "display_id"),
+                Some(vision::screenshot_width(Some(width), false)),
+                None,
+                false,
+            )
+            .await
+        };
+        match shot.await {
+            Ok(shot) => {
+                self.service.remember_screen_geometry(shot.geometry());
+                let text = format!("{reason}\nthe screen now: {}", shot.describe());
+                ToolOutcome {
+                    is_error: true,
+                    ..ToolOutcome::image(shot.mime_type, shot.base64, text)
+                }
+            }
+            Err(_) => ToolOutcome::error(reason),
         }
     }
 
@@ -574,9 +614,15 @@ impl PilotServer {
                         return Ok(ToolOutcome::text(format!("found '{needle}':\n{line}")));
                     }
                     if Instant::now() >= deadline {
+                        let hint = if elements.iter().any(ui_tree::is_web_page) {
+                            "; words inside of a web page can be hidden from this tool: \
+                             wait for something around the page, or tap by x and y"
+                        } else {
+                            ""
+                        };
                         return Err(format!(
                             "timed out after {timeout_sec}s waiting for UI element \
-                             matching '{needle}'"
+                             matching '{needle}'{hint}"
                         ));
                     }
                     let remaining = deadline.saturating_duration_since(Instant::now());
@@ -1169,8 +1215,30 @@ impl PilotServer {
         } else {
             None
         };
+        let lines = match self.run_steps(&parsed, display_id, call).await {
+            Ok(lines) => lines,
+            Err(reason) => return Ok(self.failure(reason, args, call).await),
+        };
+        let mut text = format!("ran {total} action(s)\n{}", lines.join("\n"));
+        if let Some(package) = &measured {
+            let told = self.end_count(&counted, package, call).await?;
+            text.push('\n');
+            text.push_str(&told.unwrap_or_else(|nothing| nothing));
+        }
+        self.finish_after(text, args, call, DEFAULT_SETTLE_MS, before.as_deref())
+            .await
+    }
+
+    /// The actions of a batch in order, one line for each, up to the first failure.
+    async fn run_steps(
+        &self,
+        steps: &[actions::Action],
+        display_id: Option<u32>,
+        call: &PilotCall,
+    ) -> Result<Vec<String>, String> {
+        let total = steps.len();
         let mut lines: Vec<String> = Vec::new();
-        for (index, action) in parsed.iter().enumerate() {
+        for (index, action) in steps.iter().enumerate() {
             let step = index + 1;
             // Stop between steps: nothing after it may reach the runner.
             if call.is_cancelled() {
@@ -1247,14 +1315,7 @@ impl PilotServer {
                 }
             }
         }
-        let mut text = format!("ran {total} action(s)\n{}", lines.join("\n"));
-        if let Some(package) = &measured {
-            let told = self.end_count(&counted, package, call).await?;
-            text.push('\n');
-            text.push_str(&told.unwrap_or_else(|nothing| nothing));
-        }
-        self.finish_after(text, args, call, DEFAULT_SETTLE_MS, before.as_deref())
-            .await
+        Ok(lines)
     }
 
     /// `measure_smoothness`: watch for a while how fast the app draws.

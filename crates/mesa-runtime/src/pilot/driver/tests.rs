@@ -345,9 +345,14 @@ mod reactions {
         serde_json::from_str::<Value>(&result).unwrap()["result"].clone()
     }
 
+    /// Pictures that come with a failure are kept here and not beside the code.
+    fn folder() -> std::path::PathBuf {
+        std::env::temp_dir().join("mesa-pilot-tests")
+    }
+
     fn service() -> Arc<PilotService> {
         Arc::new(PilotService::with_runner(
-            std::path::Path::new("."),
+            &folder(),
             "com.thamir.mesa",
             Arc::new(NoShell),
         ))
@@ -460,7 +465,7 @@ mod reactions {
     }
 
     fn with_shizuku(runner: Arc<dyn RishRunner>, state: ShizukuState) -> Arc<PilotService> {
-        let pilot = PilotService::with_runner(std::path::Path::new("."), "com.thamir.mesa", runner);
+        let pilot = PilotService::with_runner(&folder(), "com.thamir.mesa", runner);
         let status = pilot.status();
         pilot.set_status(ShizukuStatus { state, ..status });
         Arc::new(pilot)
@@ -587,6 +592,88 @@ mod reactions {
         let got = batch(pilot, json!([{"tap": {"text": "New drawing"}}])).await;
         assert_eq!(got["isError"], false, "{got}");
         assert_eq!(*sent.lock().unwrap(), ["TAP 200 300 0"]);
+    }
+
+    /// A page that never shows what is waited for. `locked` refuses the picture too.
+    async fn never_there(tool: &str, args: Value, locked: bool) -> (Value, Vec<String>, usize) {
+        let pilot = service();
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let seen = sent.clone();
+        let pictures = Arc::new(AtomicUsize::new(0));
+        let taken = pictures.clone();
+        let _events = attach(
+            &pilot.driver(),
+            move |line| {
+                if line != "TREE 0" {
+                    seen.lock().unwrap().push(line.to_owned());
+                    return b"OK\n".to_vec();
+                }
+                let node = json!({"t": "Web View", "b": [0, 100, 1000, 1900], "fc": true});
+                let tree = json!({"pkg": "a.b", "w": 1000, "h": 2000, "nodes": [node]});
+                format!("TREE {tree}\n").into_bytes()
+            },
+            move |_| {
+                taken.fetch_add(1, Ordering::Relaxed);
+                if locked {
+                    return b"ERR locked org.example.bank\n".to_vec();
+                }
+                frame(false)
+            },
+        )
+        .await;
+        let server = PilotServer::new(pilot);
+        let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":tool,"arguments":args}});
+        let got = server.handle_line(&request.to_string()).await.unwrap();
+        let got = serde_json::from_str::<Value>(&got).unwrap()["result"].clone();
+        let sent = sent.lock().unwrap().clone();
+        (got, sent, pictures.load(Ordering::Relaxed))
+    }
+
+    fn waiting_then_tapping() -> Value {
+        json!({"actions": [
+            {"wait_for": {"text_or_id": "ready", "timeout_sec": 1}},
+            {"tap": {"x": 4, "y": 5}},
+        ]})
+    }
+
+    #[tokio::test]
+    async fn a_batch_that_stops_shows_the_screen_and_touches_nothing_more() {
+        let (got, sent, pictures) = never_there("run_actions", waiting_then_tapping(), false).await;
+        assert_eq!(got["isError"], true, "{got}");
+        let told = got["content"][0]["text"].as_str().unwrap();
+        assert!(told.contains("stopped at action 1 of 2"), "{told}");
+        assert!(told.contains("the screen now: "), "{told}");
+        assert!(told.contains("inside of a web page"), "{told}");
+        assert_eq!(got["content"][1]["type"], "image", "{got}");
+        assert_eq!(pictures, 1);
+        assert!(sent.is_empty(), "{sent:?}");
+    }
+
+    #[tokio::test]
+    async fn a_label_that_does_not_come_shows_the_screen() {
+        for (tool, args) in [
+            (
+                "wait_for_ui",
+                json!({"text_or_id": "ready", "timeout_sec": 1}),
+            ),
+            ("tap", json!({"text": "ready"})),
+        ] {
+            let (got, sent, pictures) = never_there(tool, args, false).await;
+            assert_eq!(got["isError"], true, "{got}");
+            assert_eq!(got["content"][1]["type"], "image", "{tool}");
+            assert_eq!(pictures, 1, "{tool}");
+            assert!(sent.is_empty(), "{sent:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_locked_app_is_never_shown_after_a_failure() {
+        let (got, _, _) = never_there("run_actions", waiting_then_tapping(), true).await;
+        assert_eq!(got["isError"], true, "{got}");
+        let told = got["content"][0]["text"].as_str().unwrap();
+        assert!(told.contains("stopped at action 1 of 2"), "{told}");
+        assert_eq!(got["content"].as_array().unwrap().len(), 1, "{got}");
     }
 
     #[tokio::test]

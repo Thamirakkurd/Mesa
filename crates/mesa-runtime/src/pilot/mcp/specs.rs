@@ -483,7 +483,8 @@ pub(super) fn input_tool_specs() -> Vec<ToolSpec> {
         tool(
             "run_actions",
             "Do a whole task in one call: up to 60 actions in order, stopping at the first \
-             failure. Each item is {\"launch_app\":\"package\"}, {\"wait_for\":\"label\"}, \
+             failure and then showing the screen. Each item is {\"launch_app\":\"package\"}, \
+             {\"wait_for\":\"label\"} (up to 5 s, or {\"text_or_id\":\"label\",\"timeout_sec\":20}), \
              {\"tap\":{...}} (with \"text\" it waits up to 4 s for that label), \
              {\"long_press\":{...}}, \
              {\"swipe\":{...}}, {\"draw_path\":{...} or [[x,y],...]}, \
@@ -526,7 +527,8 @@ pub(super) fn nav_tool_specs() -> Vec<ToolSpec> {
         tool(
             "wait_for_ui",
             "Poll the UI hierarchy until an element with the given text, content-desc, \
-             resource-id or ref_id appears; returns the matched element line.",
+             resource-id or ref_id appears; returns the matched element line, or a \
+             screenshot when it does not come.",
             json!({
                 "text_or_id": {
                     "type": "string",
@@ -536,7 +538,7 @@ pub(super) fn nav_tool_specs() -> Vec<ToolSpec> {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 30,
-                    "description": "Seconds to keep polling (default 10, clamped 1..=30).",
+                    "description": "Seconds to keep polling (default 5, clamped 1..=30). More for a page that loads slowly.",
                 }
             }),
             &["text_or_id"],

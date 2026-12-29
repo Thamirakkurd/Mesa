@@ -47,7 +47,7 @@ const MAX_SNAPSHOT_BYTES: usize = 32 * 1024;
 /// Longest per-command echo in an input tool result.
 const MAX_COMMAND_BYTES: usize = 2 * 1024;
 /// Default `wait_for_ui` timeout in seconds.
-const DEFAULT_WAIT_TIMEOUT_SEC: u32 = 10;
+const DEFAULT_WAIT_TIMEOUT_SEC: u32 = 5;
 /// Poll interval for `wait_for_ui` while the deadline has not passed.
 const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(700);
 /// The same with the driver, which reads the screen in a few milliseconds.
@@ -58,6 +58,8 @@ const LABEL_WAIT: Duration = Duration::from_secs(4);
 const STROKE_GAP: Duration = Duration::from_millis(20);
 /// Host-side bound for one `ui_snapshot` dump (device `timeout 6` inside).
 const UI_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Width of the picture that comes with a failure, when the call names none.
+const FAILURE_WIDTH: u32 = 480;
 /// Default settle delay before an input tool's `screenshot_after` capture.
 const DEFAULT_SETTLE_MS: u32 = 800;
 /// Longest accepted `settle_ms`.
