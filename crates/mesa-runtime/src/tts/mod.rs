@@ -10,6 +10,16 @@ use crate::util::shell::shell_quote;
 
 /// Guest binary name for `sherpa-onnx` offline synthesis.
 pub const TTS_BINARY: &str = "sherpa-onnx-offline-tts";
+/// Built-in voice id for Vekol Central Kurdish (Sorani) offline TTS.
+pub const VEKOL_VOICE_ID: &str = "vekol-ckb";
+/// Dedicated Python virtual environment for Vekol ONNX Runtime synthesis.
+const VEKOL_VENV: &str = "/root/.local/opt/mesa-vekol-venv";
+const VEKOL_REPO_REV: &str = "ff18e20e0d298e2798d40c8b27191123c1bdd61a";
+const VEKOL_HF_BASE: &str = "https://huggingface.co/RevgeAI/vekol-tts-ckb-edge/resolve/main";
+const VEKOL_ONNX_SHA256: &str = "4a53c39a3d5ac6a68ecbd49bec489547d64405a01a11182b376ed97bf0700109";
+const VEKOL_VOICE_NPY_SHA256: &str =
+    "dfd00f73fe4c79115fead00a7470cb3a56bfbbd456808290f9917864f09e8d12";
+const VEKOL_JSON_SHA256: &str = "c3f316b85d5b8ddc3b7872481f17071a0b5a1067842d971e768633d0197cf0c9";
 /// Guest root directory containing one subfolder per installed voice.
 pub const TTS_VOICES_DIR: &str = "/root/.local/share/mesa-tts/voices";
 /// Success sentinel printed by voice installers.
@@ -37,8 +47,8 @@ pub struct TtsVoiceSpec {
     pub archive_dir: &'static str,
 }
 
-/// Curated open-source voices hosted on the official `sherpa-onnx` releases.
-pub const TTS_VOICES: [TtsVoiceSpec; 5] = [
+/// Curated open-source voices hosted on official releases (`sherpa-onnx` & Vekol).
+pub const TTS_VOICES: [TtsVoiceSpec; 6] = [
     TtsVoiceSpec {
         id: "piper-en-amy",
         label: "Amy (US English · Piper)",
@@ -74,6 +84,15 @@ pub const TTS_VOICES: [TtsVoiceSpec; 5] = [
         url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ar_JO-kareem-medium.tar.bz2",
         sha256: "9ebbcea30e0fbd588f7b2cb45ee897d6aeb1bf5791cbc037a7b5a3f641e3dbce",
         archive_dir: "vits-piper-ar_JO-kareem-medium",
+    },
+    TtsVoiceSpec {
+        id: VEKOL_VOICE_ID,
+        label: "Vekol (Kurdish Sorani · Kokoro)",
+        engine: "vekol",
+        size_label: "~87 MB · Sorani Kurdish",
+        url: "https://huggingface.co/RevgeAI/vekol-tts-ckb-edge/resolve/main/vekol-edge-v4.onnx",
+        sha256: VEKOL_ONNX_SHA256,
+        archive_dir: VEKOL_VOICE_ID,
     },
     TtsVoiceSpec {
         id: "kokoro-en-v1",
@@ -129,17 +148,24 @@ pub fn normalize_tts_engine(raw: &str) -> String {
     }
 }
 
-/// Probe `sherpa-onnx-offline-tts` and list every installed voice subfolder.
+/// Probe `sherpa-onnx-offline-tts`, the Vekol Python runtime, and installed voice folders.
 pub fn tts_detect_script() -> String {
     format!(
         "export PATH=/root/.local/bin:$PATH\n\
          if command -v {TTS_BINARY} >/dev/null 2>&1; then\n\
          \x20 echo MESA_TTS_BIN_OK\n\
          fi\n\
+         if [ -x {VEKOL_VENV}/bin/python ]; then\n\
+         \x20 echo MESA_TTS_VEKOL_OK\n\
+         fi\n\
          if [ -d {TTS_VOICES_DIR} ]; then\n\
          \x20 for d in {TTS_VOICES_DIR}/*; do\n\
          \x20   [ -d \"$d\" ] || continue\n\
-         \x20   if ls \"$d\"/*.onnx >/dev/null 2>&1; then\n\
+         \x20   if [ -f \"$d/vekol_tts.py\" ] && [ -s \"$d/vekol-edge-v4.onnx\" ]; then\n\
+         \x20     if [ -x {VEKOL_VENV}/bin/python ]; then\n\
+         \x20       echo \"VOICE:$(basename \"$d\")\"\n\
+         \x20     fi\n\
+         \x20   elif ls \"$d\"/*.onnx >/dev/null 2>&1; then\n\
          \x20     echo \"VOICE:$(basename \"$d\")\"\n\
          \x20   fi\n\
          \x20 done\n\
@@ -147,14 +173,17 @@ pub fn tts_detect_script() -> String {
     )
 }
 
-/// Parse [`tts_detect_script`] output into `(binary_installed, installed_voice_ids)`.
+/// Parse [`tts_detect_script`] output into `(engine_installed, installed_voice_ids)`.
 pub fn parse_tts_detection(raw: &str) -> (bool, Vec<String>) {
     let mut bin_ok = false;
+    let mut vekol_ok = false;
     let mut voices = Vec::new();
     for line in raw.lines() {
         let cleaned = strip_ansi(line).trim().to_owned();
         if cleaned == "MESA_TTS_BIN_OK" {
             bin_ok = true;
+        } else if cleaned == "MESA_TTS_VEKOL_OK" {
+            vekol_ok = true;
         } else if let Some(id) = cleaned.strip_prefix("VOICE:") {
             if let Some(clean) = sanitize_voice_id(id) {
                 if !voices.iter().any(|item: &String| item == &clean) {
@@ -163,7 +192,7 @@ pub fn parse_tts_detection(raw: &str) -> (bool, Vec<String>) {
             }
         }
     }
-    (bin_ok && !voices.is_empty(), voices)
+    ((bin_ok || vekol_ok) && !voices.is_empty(), voices)
 }
 
 /// Idempotent shell snippet installing `sherpa-onnx-offline-tts` if missing.
@@ -205,10 +234,58 @@ fi
     )
 }
 
-/// Install `sherpa-onnx` (if missing) and one curated voice archive.
+/// Install the runtime (if missing) and one curated voice.
 pub fn tts_install_voice_script(voice_id: &str) -> String {
     let spec = tts_voice_spec(voice_id);
+    if spec.engine == "vekol" {
+        return tts_install_vekol_script(spec.id);
+    }
     tts_install_archive_script(spec.id, spec.url, Some(spec.sha256))
+}
+
+/// Install the isolated Vekol ONNX Runtime venv, Sorani G2P frontend, and
+/// SHA-256 verified `vekol-edge-v4` model files inside the Ubuntu guest.
+fn tts_install_vekol_script(voice_id: &str) -> String {
+    let dest = format!("{TTS_VOICES_DIR}/{voice_id}");
+    let quoted_dest = shell_quote(&dest);
+    format!(
+        "set -e\n\
+         export DEBIAN_FRONTEND=noninteractive\n\
+         if ! command -v curl >/dev/null || ! command -v python3 >/dev/null \
+            || ! python3 -m venv --help >/dev/null 2>&1; then\n\
+         \x20 apt-get -o DPkg::Lock::Timeout=60 update\n\
+         \x20 apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends \\\n\
+         \x20   curl ca-certificates tar python3 python3-venv python3-pip\n\
+         fi\n\
+         mkdir -p /root/.local/opt {TTS_VOICES_DIR}\n\
+         if [ ! -x {VEKOL_VENV}/bin/python ]; then\n\
+         \x20 python3 -m venv {VEKOL_VENV}\n\
+         fi\n\
+         if ! {VEKOL_VENV}/bin/python -c 'import onnxruntime, numpy, yaml, ckb_textify' >/dev/null 2>&1; then\n\
+         \x20 {VEKOL_VENV}/bin/pip install --no-cache-dir --upgrade pip\n\
+         \x20 {VEKOL_VENV}/bin/pip install --no-cache-dir 'onnxruntime>=1.17' numpy pyyaml 'ckb-textify>=5.0'\n\
+         fi\n\
+         work=$(mktemp -d /tmp/mesa-vekol.XXXXXX)\n\
+         trap 'rm -rf \"$work\"' EXIT\n\
+         curl -fsSL --retry 2 -o \"$work/repo.tar.gz\" \\\n\
+         \x20 'https://codeload.github.com/Revge/vekol-tts-ckb-edge/tar.gz/{VEKOL_REPO_REV}'\n\
+         mkdir -p \"$work/src\" \"$work/voice\"\n\
+         tar -xzf \"$work/repo.tar.gz\" --strip-components=1 -C \"$work/src\"\n\
+         cp -R \"$work/src/vekol_edge\" \"$work/voice/vekol_edge\"\n\
+         cp \"$work/src/vekol_tts.py\" \"$work/voice/vekol_tts.py\"\n\
+         curl -fsSL --retry 2 -o \"$work/voice/vekol-edge-v4.onnx\" '{VEKOL_HF_BASE}/vekol-edge-v4.onnx'\n\
+         echo '{VEKOL_ONNX_SHA256}  '\"$work/voice/vekol-edge-v4.onnx\" | sha256sum -c -\n\
+         curl -fsSL --retry 2 -o \"$work/voice/vekol-edge-v4-voice.npy\" '{VEKOL_HF_BASE}/vekol-edge-v4-voice.npy'\n\
+         echo '{VEKOL_VOICE_NPY_SHA256}  '\"$work/voice/vekol-edge-v4-voice.npy\" | sha256sum -c -\n\
+         curl -fsSL --retry 2 -o \"$work/voice/vekol-edge-v4.json\" '{VEKOL_HF_BASE}/vekol-edge-v4.json'\n\
+         echo '{VEKOL_JSON_SHA256}  '\"$work/voice/vekol-edge-v4.json\" | sha256sum -c -\n\
+         {VEKOL_VENV}/bin/python -c 'import sys; sys.path.insert(0, sys.argv[1]); from vekol_edge import VekolEdge; VekolEdge(model_dir=sys.argv[1])' \"$work/voice\"\n\
+         rm -rf {quoted_dest}\n\
+         mv \"$work/voice\" {quoted_dest}\n\
+         rm -rf \"$work\"\n\
+         trap - EXIT\n\
+         echo {TTS_INSTALL_SENTINEL}\n"
+    )
 }
 
 /// Install `sherpa-onnx` (if missing) and a custom HTTPS voice archive URL.
@@ -219,6 +296,11 @@ pub fn tts_install_custom_url_script(url: &str) -> Result<(String, String), Stri
     }
     let clean_url = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
     let lower = clean_url.to_ascii_lowercase();
+    if lower.contains("vekol-tts-ckb-edge") {
+        return Err(
+            "Vekol (Kurdish Sorani) is built in above — tap Install next to Vekol.".to_owned(),
+        );
+    }
     if !lower.ends_with(".tar.bz2") && !lower.ends_with(".tar.gz") && !lower.ends_with(".tgz") {
         return Err("URL must point to a .tar.bz2, .tar.gz, or .tgz voice archive".to_owned());
     }
@@ -273,8 +355,8 @@ pub fn tts_delete_voice_script(voice_id: &str) -> Result<String, String> {
 
 /// Build the synthesis command writing a WAV to `guest_wav`.
 ///
-/// Auto-detects Kokoro (`voices.bin` present) vs Piper (`*.onnx` + `tokens.txt`
-/// + `espeak-ng-data`) inside the voice directory.
+/// Auto-detects Vekol (`vekol_tts.py`), Kokoro (`voices.bin` present), or
+/// Piper (`*.onnx` + `tokens.txt` + `espeak-ng-data`) inside the voice folder.
 pub fn tts_synthesize_script(
     voice_id: &str,
     text: &str,
@@ -289,17 +371,21 @@ pub fn tts_synthesize_script(
         "set -e\n\
          export PATH=/root/.local/bin:$PATH\n\
          dir={q_dir}\n\
-         model=$(ls \"$dir\"/*.onnx 2>/dev/null | head -n 1)\n\
-         [ -n \"$model\" ]\n\
-         tokens=\"$dir/tokens.txt\"\n\
-         data=\"$dir/espeak-ng-data\"\n\
-         if [ -f \"$dir/voices.bin\" ]; then\n\
-         \x20 {TTS_BINARY} --kokoro-model=\"$model\" --kokoro-voices=\"$dir/voices.bin\" \
-             --kokoro-tokens=\"$tokens\" --kokoro-data-dir=\"$data\" \
-             --output-filename={q_wav} {q_text}\n\
+         if [ -f \"$dir/vekol_tts.py\" ]; then\n\
+         \x20 OMP_NUM_THREADS=4 {VEKOL_VENV}/bin/python \"$dir/vekol_tts.py\" {q_text} {q_wav}\n\
          else\n\
-         \x20 {TTS_BINARY} --vits-model=\"$model\" --vits-tokens=\"$tokens\" \
-             --vits-data-dir=\"$data\" --output-filename={q_wav} {q_text}\n\
+         \x20 model=$(ls \"$dir\"/*.onnx 2>/dev/null | head -n 1)\n\
+         \x20 [ -n \"$model\" ]\n\
+         \x20 tokens=\"$dir/tokens.txt\"\n\
+         \x20 data=\"$dir/espeak-ng-data\"\n\
+         \x20 if [ -f \"$dir/voices.bin\" ]; then\n\
+         \x20   {TTS_BINARY} --kokoro-model=\"$model\" --kokoro-voices=\"$dir/voices.bin\" \
+               --kokoro-tokens=\"$tokens\" --kokoro-data-dir=\"$data\" \
+               --output-filename={q_wav} {q_text}\n\
+         \x20 else\n\
+         \x20   {TTS_BINARY} --vits-model=\"$model\" --vits-tokens=\"$tokens\" \
+               --vits-data-dir=\"$data\" --output-filename={q_wav} {q_text}\n\
+         \x20 fi\n\
          fi\n\
          [ -s {q_wav} ]\n\
          echo MESA_TTS_OK\n"
@@ -311,15 +397,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn voice_catalog_has_piper_and_kokoro() {
+    fn voice_catalog_has_piper_vekol_and_kokoro() {
         assert!(TTS_VOICES.iter().any(|v| v.engine == "piper"));
+        assert!(TTS_VOICES.iter().any(|v| v.engine == "vekol"));
         assert!(TTS_VOICES.iter().any(|v| v.engine == "kokoro"));
         assert!(TTS_VOICES.iter().any(|v| v.id.contains("ar-kareem")));
+        assert!(TTS_VOICES.iter().any(|v| v.id == VEKOL_VOICE_ID));
         for v in TTS_VOICES {
             assert!(v.url.starts_with("https://"), "{}", v.id);
             assert_eq!(v.sha256.len(), 64);
             assert!(tts_install_voice_script(v.id).contains(v.sha256));
         }
+    }
+
+    #[test]
+    fn vekol_install_and_synthesis_scripts_are_verified() {
+        let install = tts_install_voice_script(VEKOL_VOICE_ID);
+        assert!(install.contains(VEKOL_ONNX_SHA256));
+        assert!(install.contains(VEKOL_VOICE_NPY_SHA256));
+        assert!(install.contains(VEKOL_JSON_SHA256));
+        assert!(install.contains("ckb-textify"));
+        assert!(install.ends_with("echo MESA_TTS_INSTALL_OK\n"));
+
+        let synth = tts_synthesize_script(VEKOL_VOICE_ID, "سڵاو", "/tmp/out.wav").expect("ok");
+        assert!(synth.contains("vekol_tts.py"));
+        assert!(synth.contains("MESA_TTS_OK"));
+
+        let (ok, voices) = parse_tts_detection("MESA_TTS_VEKOL_OK\nVOICE:vekol-ckb\n");
+        assert!(ok);
+        assert_eq!(voices, vec!["vekol-ckb"]);
     }
 
     #[test]

@@ -955,6 +955,8 @@ impl Session {
     async fn preview_tts_voice(&mut self, voice: String) {
         let text = if voice == "piper-ar-kareem" {
             "مرحباً، أنا ميسا. كيف يمكنني مساعدتك اليوم؟"
+        } else if voice == crate::tts::VEKOL_VOICE_ID {
+            "سڵاو، من مێزەم. چۆن دەتوانم ئەمڕۆ یارمەتیت بدەم؟"
         } else {
             "Hello! I am Mesa, ready to help you hands-free."
         }

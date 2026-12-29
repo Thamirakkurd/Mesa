@@ -567,6 +567,11 @@ fn SpeechOutput(app: Signal<AppModel>) -> Element {
             "67 MB · Arabic",
         ),
         (
+            "vekol-ckb",
+            "Vekol (Kurdish Sorani · Kokoro)",
+            "~87 MB · Sorani Kurdish",
+        ),
+        (
             "kokoro-en-v1",
             "Kokoro 82M (English)",
             "~320 MB · studio quality",
@@ -594,7 +599,7 @@ fn SpeechOutput(app: Signal<AppModel>) -> Element {
                     }),
                 }
                 Row {
-                    label: "Local Neural TTS (Piper / Kokoro)".to_owned(),
+                    label: "Local Neural TTS (Piper / Kokoro / Vekol)".to_owned(),
                     tone: if tts_available { RowTone::Normal } else { RowTone::Dim },
                     sub: if tts_installing {
                         "Preparing the selected voice…".to_owned()
