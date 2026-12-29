@@ -155,14 +155,14 @@ pub fn tts_detect_script() -> String {
          if command -v {TTS_BINARY} >/dev/null 2>&1; then\n\
          \x20 echo MESA_TTS_BIN_OK\n\
          fi\n\
-         if [ -x {VEKOL_VENV}/bin/python ]; then\n\
+         if [ -x {VEKOL_VENV}/bin/python ] && [ -x {VEKOL_VENV}/bin/pip ]; then\n\
          \x20 echo MESA_TTS_VEKOL_OK\n\
          fi\n\
          if [ -d {TTS_VOICES_DIR} ]; then\n\
          \x20 for d in {TTS_VOICES_DIR}/*; do\n\
          \x20   [ -d \"$d\" ] || continue\n\
          \x20   if [ -f \"$d/vekol_tts.py\" ] && [ -s \"$d/vekol-edge-v4.onnx\" ]; then\n\
-         \x20     if [ -x {VEKOL_VENV}/bin/python ]; then\n\
+         \x20     if [ -x {VEKOL_VENV}/bin/python ] && [ -x {VEKOL_VENV}/bin/pip ]; then\n\
          \x20       echo \"VOICE:$(basename \"$d\")\"\n\
          \x20     fi\n\
          \x20   elif ls \"$d\"/*.onnx >/dev/null 2>&1; then\n\
@@ -252,13 +252,14 @@ fn tts_install_vekol_script(voice_id: &str) -> String {
         "set -e\n\
          export DEBIAN_FRONTEND=noninteractive\n\
          if ! command -v curl >/dev/null || ! command -v python3 >/dev/null \
-            || ! python3 -m venv --help >/dev/null 2>&1; then\n\
+            || ! python3 -m ensurepip --version >/dev/null 2>&1; then\n\
          \x20 apt-get -o DPkg::Lock::Timeout=60 update\n\
          \x20 apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends \\\n\
          \x20   curl ca-certificates tar python3 python3-venv python3-pip\n\
          fi\n\
          mkdir -p /root/.local/opt {TTS_VOICES_DIR}\n\
-         if [ ! -x {VEKOL_VENV}/bin/python ]; then\n\
+         if [ ! -x {VEKOL_VENV}/bin/python ] || [ ! -x {VEKOL_VENV}/bin/pip ]; then\n\
+         \x20 rm -rf {VEKOL_VENV}\n\
          \x20 python3 -m venv {VEKOL_VENV}\n\
          fi\n\
          if ! {VEKOL_VENV}/bin/python -c 'import onnxruntime, numpy, yaml, ckb_textify' >/dev/null 2>&1; then\n\
@@ -416,6 +417,7 @@ mod tests {
         assert!(install.contains(VEKOL_ONNX_SHA256));
         assert!(install.contains(VEKOL_VOICE_NPY_SHA256));
         assert!(install.contains(VEKOL_JSON_SHA256));
+        assert!(install.contains("ensurepip"));
         assert!(install.contains("ckb-textify"));
         assert!(install.ends_with("echo MESA_TTS_INSTALL_OK\n"));
 

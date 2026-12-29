@@ -896,6 +896,7 @@ impl Session {
                 self.refresh_tts_detection();
             }
             Err(err) => {
+                log::warn!("neural TTS install failed: {err}");
                 self.voice.tts_error = voice_install_hint(&err).to_owned();
                 self.emit_tts_download().await;
                 self.emit_notice("voice", false, self.voice.tts_error.clone())
