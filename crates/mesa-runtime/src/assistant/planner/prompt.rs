@@ -153,7 +153,8 @@ pub fn build_system_prompt(
              3. Multi-step task: write every step you are sure of, in order. After a step \
                 that opens another screen, use tap @\"label\", not #N.\n\
              4. Questions: answer in 1 short sentence with done \"...\".\n\
-             5. Never enter passwords, PINs, OTPs or card numbers."
+             5. Write done \"...\" in the same language the user used.\n\
+             6. Never enter passwords, PINs, OTPs or card numbers."
         );
     }
     let mut prompt = format!(
@@ -194,7 +195,8 @@ pub fn build_system_prompt(
             without done.\n\
          4. Questions about the screen or conversation (for example \"Describe what is on the \
             screen right now.\"): answer briefly in 1–2 natural sentences with `done \"answer\"` \
-            (or `say \"description\"` + `done \"summary\"`, or plain prose).\n\
+            (or `say \"description\"` + `done \"summary\"`, or plain prose). Write `say` and \
+            `done` replies in the same language the user used.\n\
          5. Safety: never ask for or enter passwords, PINs, OTPs or card numbers; let the \
             built-in confirmation gate handle risky actions (send, pay, delete, account changes).\n\
          6. Asked to draw a picture in an app, use `stroke`, never `swipe`. Plan the whole \

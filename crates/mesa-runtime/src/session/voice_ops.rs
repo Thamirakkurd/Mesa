@@ -756,6 +756,15 @@ impl Session {
         });
         let json = serde_json::to_string(&self.voice.tts_voice).unwrap_or_default();
         self.emit_setting_patch("tts_voice", json).await;
+        if self.voice.tts_neural_available && self.voice.tts_engine != "neural" {
+            self.voice.tts_engine = "neural".to_owned();
+            self.conv(ConvCmd::SetMeta {
+                key: "tts_engine".to_owned(),
+                value: Some(self.voice.tts_engine.clone()),
+            });
+            let engine_json = serde_json::to_string(&self.voice.tts_engine).unwrap_or_default();
+            self.emit_setting_patch("tts_engine", engine_json).await;
+        }
     }
 
     /// Probe installed `sherpa-onnx` binary and voices off-actor.
@@ -870,6 +879,7 @@ impl Session {
                 self.voice.tts_download.clear();
                 self.emit_tts_download().await;
                 self.voice.tts_neural_available = true;
+                self.voice.tts_engine = "neural".to_owned();
                 self.voice.tts_voice = voice_id.clone();
                 if !self
                     .voice
@@ -880,11 +890,17 @@ impl Session {
                     self.voice.tts_installed_voices.push(voice_id.clone());
                 }
                 self.conv(ConvCmd::SetMeta {
+                    key: "tts_engine".to_owned(),
+                    value: Some(self.voice.tts_engine.clone()),
+                });
+                self.conv(ConvCmd::SetMeta {
                     key: "tts_voice".to_owned(),
                     value: Some(self.voice.tts_voice.clone()),
                 });
                 self.emit_setting_patch("tts_neural_available", "true".to_owned())
                     .await;
+                let e_json = serde_json::to_string(&self.voice.tts_engine).unwrap_or_default();
+                self.emit_setting_patch("tts_engine", e_json).await;
                 let v_json = serde_json::to_string(&self.voice.tts_voice).unwrap_or_default();
                 self.emit_setting_patch("tts_voice", v_json).await;
                 let list_json =
