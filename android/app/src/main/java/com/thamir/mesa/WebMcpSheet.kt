@@ -250,6 +250,7 @@ class WebMcpSheet(private val activity: Activity) {
     /** Hide the visible sheet while keeping every site's WebView warm in the background. */
     fun hide() {
         closePopup()
+        activeSite?.let { pauseSiteMedia(slots.getValue(it)) }
         moveActiveToBackground()
         activeSite = null
         container?.visibility = View.GONE
@@ -665,6 +666,11 @@ class WebMcpSheet(private val activity: Activity) {
         view.evaluateJavascript(script, null)
     }
 
+    private fun pauseSiteMedia(slot: SiteSlot) {
+        val view = slot.webView ?: return
+        view.evaluateJavascript(PAUSE_MEDIA_JS, null)
+    }
+
     private fun resetXQueueState(slot: SiteSlot) {
         slot.xWatchdog?.let { mainHandler.removeCallbacks(it) }
         slot.xWatchdog = null
@@ -679,6 +685,9 @@ class WebMcpSheet(private val activity: Activity) {
         slot.xActiveReqId = rpc.reqId
         val watchdog = Runnable {
             if (slot.xActiveReqId == rpc.reqId) {
+                if (!isVisible || activeSite != Site.X) {
+                    pauseSiteMedia(slot)
+                }
                 resetXQueueState(slot)
                 slot.webView?.let { pumpNextXRpc(slot, it) }
             }
@@ -806,6 +815,9 @@ class WebMcpSheet(private val activity: Activity) {
                 mainHandler.post {
                     val slot = slots.getValue(Site.X)
                     if (slot.xActiveReqId == reqId) {
+                        if (!isVisible || activeSite != Site.X) {
+                            pauseSiteMedia(slot)
+                        }
                         resetXQueueState(slot)
                         slot.webView?.let { pumpNextXRpc(slot, it) }
                     }
@@ -820,6 +832,20 @@ class WebMcpSheet(private val activity: Activity) {
         private const val X_RPC_WATCHDOG_MS = 22_000L
         private const val MAX_STATUS_CHARS = 16_384
         private const val MAX_RPC_CHARS = 256 * 1024
+
+        private val PAUSE_MEDIA_JS = """
+            (function() {
+              try {
+                var nodes = document.querySelectorAll('video, audio');
+                for (var i = 0; i < nodes.length; i++) {
+                  try {
+                    nodes[i].pause();
+                    nodes[i].muted = true;
+                  } catch (_) {}
+                }
+              } catch (_) {}
+            })();
+        """.trimIndent()
 
         private val AUTH_HOST_SUFFIXES = listOf(
             "google.com",
@@ -1502,6 +1528,62 @@ class WebMcpSheet(private val activity: Activity) {
                     tracks = (androidPlayer && androidPlayer.captions && androidPlayer.captions.playerCaptionsTracklistRenderer && androidPlayer.captions.playerCaptionsTracklistRenderer.captionTracks) || [];
                   }
 
+                  if (action === 'youtube_watch_info') {
+                    function pickPlayableFormats(resp) {
+                      var sd = (resp && resp.streamingData) || {};
+                      function keep(list) {
+                        var out = [];
+                        if (!Array.isArray(list)) return out;
+                        for (var i = 0; i < list.length; i++) {
+                          var f = list[i];
+                          if (!f || !f.url || String(f.mimeType || '').indexOf('video/') !== 0) continue;
+                          out.push({
+                            url: f.url,
+                            mimeType: f.mimeType || '',
+                            width: f.width || 0,
+                            height: f.height || 0,
+                            contentLength: f.contentLength || ''
+                          });
+                        }
+                        return out;
+                      }
+                      return {
+                        formats: keep(sd.formats),
+                        adaptiveFormats: keep(sd.adaptiveFormats),
+                        hlsManifestUrl: sd.hlsManifestUrl || ''
+                      };
+                    }
+                    var chosenResp = player;
+                    var chosenUa = navigator.userAgent || '';
+                    var picked = pickPlayableFormats(chosenResp);
+                    if (!picked.formats.length && !picked.adaptiveFormats.length && !picked.hlsManifestUrl) {
+                      var altAndroid = await innertubePost('player', {
+                        videoId: vid,
+                        context: { client: { clientName: 'ANDROID', clientVersion: '20.10.38', androidSdkVersion: 30, hl: 'en' } }
+                      });
+                      var altPicked = pickPlayableFormats(altAndroid);
+                      if (altPicked.formats.length || altPicked.adaptiveFormats.length || altPicked.hlsManifestUrl) {
+                        chosenResp = altAndroid;
+                        picked = altPicked;
+                        chosenUa = 'com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip';
+                      }
+                    }
+                    var cvd = (chosenResp && chosenResp.videoDetails) || vd || {};
+                    reply(true, {
+                      playabilityStatus: (chosenResp && chosenResp.playabilityStatus) || (player && player.playabilityStatus) || {},
+                      videoDetails: {
+                        title: cvd.title || vd.title || '',
+                        author: cvd.author || vd.author || '',
+                        lengthSeconds: cvd.lengthSeconds || vd.lengthSeconds || '0',
+                        isLive: !!cvd.isLive,
+                        isLiveContent: !!cvd.isLiveContent
+                      },
+                      streamingData: picked,
+                      user_agent: chosenUa
+                    });
+                    return;
+                  }
+
                   if (action === 'youtube_video') {
                     var desc = String(vd.shortDescription || '').slice(0, 6000);
                     reply(true, {
@@ -1749,21 +1831,34 @@ class WebMcpSheet(private val activity: Activity) {
                       var vi = m.video_info || {};
                       var variants = Array.isArray(vi.variants) ? vi.variants : [];
                       var bestMp4 = null;
+                      var watchMp4 = null;
                       var hls = '';
+                      var mp4List = [];
                       for (var v = 0; v < variants.length; v++) {
                         var vr = variants[v];
                         if (!vr || !vr.url) continue;
                         if (vr.content_type === 'video/mp4') {
+                          mp4List.push(vr);
                           if (!bestMp4 || (vr.bitrate || 0) > (bestMp4.bitrate || 0)) bestMp4 = vr;
                         } else if (vr.content_type === 'application/x-mpegURL' && !hls) {
                           hls = vr.url;
                         }
+                      }
+                      if (mp4List.length) {
+                        mp4List.sort(function(a, b) {
+                          var target = 900000;
+                          var da = Math.abs((a.bitrate || 0) - target);
+                          var db = Math.abs((b.bitrate || 0) - target);
+                          return da - db;
+                        });
+                        watchMp4 = mp4List[0];
                       }
                       videos.push({
                         type: m.type,
                         duration_sec: vi.duration_millis ? Math.round(vi.duration_millis / 1000) : 0,
                         poster_url: m.media_url_https || '',
                         mp4_url: bestMp4 ? bestMp4.url : '',
+                        watch_mp4_url: watchMp4 ? watchMp4.url : '',
                         hls_url: hls
                       });
                     } else if (m.media_url_https) {

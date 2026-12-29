@@ -50,6 +50,11 @@ pub enum Page {
         provider_id: String,
         title: String,
     },
+    LeadModel,
+    LeadProvider {
+        provider_id: String,
+        title: String,
+    },
     Effort,
     #[allow(dead_code)]
     Pipeline,
@@ -67,12 +72,28 @@ impl Page {
                 ComposerMode::Orchestrator => "Orchestrator".to_owned(),
                 ComposerMode::Table => "Table".to_owned(),
             },
-            Self::Provider { title, .. } => title.clone(),
+            Self::Provider { title, .. } | Self::LeadProvider { title, .. } => title.clone(),
+            Self::LeadModel => "Lead model".to_owned(),
             Self::Effort => "Effort".to_owned(),
             Self::Pipeline => "Pipeline".to_owned(),
             Self::Role(role) => role.title().to_owned(),
             Self::Seats => "Seats".to_owned(),
             Self::Chair => "Chair".to_owned(),
+        }
+    }
+
+    fn parent(&self) -> Self {
+        match self {
+            Self::LeadProvider { .. } => Self::LeadModel,
+            _ => Self::Root,
+        }
+    }
+
+    fn stack(&self) -> Vec<Self> {
+        match self {
+            Self::Root => vec![Self::Root],
+            Self::LeadProvider { .. } => vec![Self::Root, Self::LeadModel, self.clone()],
+            other => vec![Self::Root, other.clone()],
         }
     }
 }
@@ -101,16 +122,15 @@ pub fn ModelPicker(mut overlay: Signal<Overlay>, mut app: Signal<AppModel>) -> E
     let mode = browse();
     let current = page();
     let root = current == Page::Root;
-    // Android Back from a sub-page returns to the parent page (a role page
-    // goes back to the Orchestrator root, not out of the sheet).
-    let back = use_callback(move |()| page.set(Page::Root));
+    // Android Back from a sub-page returns to its parent page (LeadProvider
+    // pops back to LeadModel; LeadModel pops back to Root).
+    let back = use_callback(move |()| {
+        let parent = page.read().parent();
+        page.set(parent);
+    });
     use_back_layer(page() != Page::Root, back);
     let title = current.title(mode);
-    let layers = use_page_stack(if root {
-        vec![Page::Root]
-    } else {
-        vec![Page::Root, current]
-    });
+    let layers = use_page_stack(current.stack());
     rsx! {
         div { class: "scrim", onclick: move |_| overlay.set(Overlay::None) }
         section { class: "sheet model-sheet", role: "dialog", aria_label: "{title}",
@@ -123,7 +143,8 @@ pub fn ModelPicker(mut overlay: Signal<Overlay>, mut app: Signal<AppModel>) -> E
                     if page() == Page::Root {
                         overlay.set(Overlay::None);
                     } else {
-                        page.set(Page::Root);
+                        let parent = page.read().parent();
+                        page.set(parent);
                     }
                 },
                 on_dismiss: move |_| overlay.set(Overlay::None),
@@ -185,12 +206,56 @@ fn body(
             ComposerMode::Table => rsx! { table::TableBody { app, page } },
         },
         Page::Provider { provider_id, .. } => {
-            rsx! { pages::ProviderModelsPage { app, overlay, provider_id } }
+            rsx! {
+                pages::ProviderModelsPage {
+                    app,
+                    overlay,
+                    page,
+                    provider_id,
+                    close_on_pick: true,
+                }
+            }
+        }
+        Page::LeadModel => rsx! { pages::LeadModelPage { app, overlay, page } },
+        Page::LeadProvider { provider_id, .. } => {
+            rsx! {
+                pages::ProviderModelsPage {
+                    app,
+                    overlay,
+                    page,
+                    provider_id,
+                    close_on_pick: false,
+                }
+            }
         }
         Page::Effort => rsx! { pages::EffortPage { app } },
         Page::Pipeline => rsx! { pages::PipelinePage { app, page } },
         Page::Role(role) => rsx! { pages::RolePage { app, page, role } },
         Page::Seats => rsx! { pages::SeatsPage { app } },
         Page::Chair => rsx! { pages::ChairPage { app, page } },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Page;
+    use crate::model::ComposerMode;
+
+    #[test]
+    fn lead_model_subpages_stack_and_pop_cleanly() {
+        assert_eq!(
+            Page::LeadModel.title(ComposerMode::Orchestrator),
+            "Lead model"
+        );
+        assert_eq!(Page::LeadModel.parent(), Page::Root);
+        assert_eq!(Page::LeadModel.stack(), vec![Page::Root, Page::LeadModel]);
+
+        let prov = Page::LeadProvider {
+            provider_id: "cli-agy".to_owned(),
+            title: "Antigravity CLI".to_owned(),
+        };
+        assert_eq!(prov.title(ComposerMode::Orchestrator), "Antigravity CLI");
+        assert_eq!(prov.parent(), Page::LeadModel);
+        assert_eq!(prov.stack(), vec![Page::Root, Page::LeadModel, prov]);
     }
 }

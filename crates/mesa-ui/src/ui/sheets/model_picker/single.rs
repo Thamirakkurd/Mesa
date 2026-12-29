@@ -3,7 +3,7 @@
 use dioxus::prelude::*;
 
 use super::pages::effort_label;
-use super::rows::{model_count_label, pick_groups, PickRow};
+use super::rows::{model_count_label, pick_groups};
 use super::Page;
 use crate::model::AppModel;
 use crate::ui::kit::parts::{FieldLabel, Group, GroupNote, Row, RowEnd, SwitchRow};
@@ -95,29 +95,6 @@ pub fn SingleBody(
                 text: "Off hides research MCP tool schemas so normal coding chats use fewer tokens."
                     .to_owned(),
             }
-        }
-    }
-}
-
-/// One model row: selects the exact slug and closes the sheet.
-pub fn pick_row(mut app: Signal<AppModel>, mut overlay: Signal<Overlay>, row: PickRow) -> Element {
-    let provider = row.provider.clone();
-    let slug = row.slug.clone();
-    let end = if row.selected {
-        RowEnd::Check
-    } else {
-        RowEnd::None
-    };
-    rsx! {
-        Row {
-            key: "{provider}::{slug}",
-            label: row.label.clone(),
-            sub: row.sub.clone(),
-            end,
-            on_tap: move |_| {
-                app.write().select_model(&provider, &slug);
-                overlay.set(Overlay::None);
-            },
         }
     }
 }

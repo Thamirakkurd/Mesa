@@ -19,6 +19,7 @@ pub const REDDIT_FREE_TOOLS: &[&str] = &[
     "reddit_subreddit",
     "reddit_post",
     "reddit_video_transcript",
+    "reddit_video_watch",
     "reddit_user",
 ];
 
@@ -27,6 +28,7 @@ pub const X_FREE_TOOLS: &[&str] = &[
     "x_search",
     "x_thread",
     "x_video_transcript",
+    "x_video_watch",
     "x_profile",
 ];
 
@@ -35,8 +37,40 @@ pub const YOUTUBE_FREE_TOOLS: &[&str] = &[
     "youtube_search",
     "youtube_video",
     "youtube_transcript",
+    "youtube_watch",
     "youtube_comments",
 ];
+
+/// Tool execution payload shaped for MCP `CallToolResult` (text plus optional inline images).
+#[derive(Debug, Clone, Default)]
+pub struct WebMcpOutcome {
+    pub text: String,
+    /// Inline pictures as `(mime_type, base64)` pairs in display order.
+    pub images: Vec<(String, String)>,
+}
+
+impl WebMcpOutcome {
+    /// Text-only outcome used by existing read-only research tools.
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            images: Vec::new(),
+        }
+    }
+
+    /// Serialize into an MCP `CallToolResult` object.
+    pub fn to_result_json(&self) -> Value {
+        let mut content = vec![json!({ "type": "text", "text": self.text })];
+        for (mime_type, data) in &self.images {
+            content.push(json!({
+                "type": "image",
+                "data": data,
+                "mimeType": mime_type,
+            }));
+        }
+        json!({ "content": content, "isError": false })
+    }
+}
 
 const PROTOCOL: &str = "2024-11-05";
 const METHOD_NOT_FOUND: i64 = -32601;
@@ -140,10 +174,12 @@ pub async fn handle_line(line: &str, site: WebMcpSite, service: &WebMcpService) 
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let answer = call_tool(site, name, args, service).await;
-            let failed = answer.is_err();
-            let text = answer.unwrap_or_else(|err| err);
-            json!({ "content": [{ "type": "text", "text": text }], "isError": failed })
+            match call_tool(site, name, args, service).await {
+                Ok(outcome) => outcome.to_result_json(),
+                Err(err) => {
+                    json!({ "content": [{ "type": "text", "text": err }], "isError": true })
+                }
+            }
         }
         method => {
             let error = json!({ "code": METHOD_NOT_FOUND, "message": format!("no {method}") });
@@ -158,7 +194,7 @@ async fn call_tool(
     name: &str,
     args: Value,
     service: &WebMcpService,
-) -> Result<String, String> {
+) -> Result<WebMcpOutcome, String> {
     let allowed = free_tools(site.server_name()).unwrap_or_default();
     if !allowed.contains(&name) {
         return Err(format!("unknown {} tool '{name}'", site.server_name()));
@@ -192,29 +228,43 @@ async fn call_tool(
             "updated_at_ms": status.updated_at_ms,
             "hint": hint,
         });
-        return Ok(serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string()));
+        return Ok(WebMcpOutcome::text(
+            serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string()),
+        ));
     }
     validate_required_arg(name, &args)?;
+    if name == "youtube_watch" {
+        return super::watch::watch_youtube(&args, service).await;
+    }
+    if name == "x_video_watch" {
+        return super::watch::watch_x(&args, service).await;
+    }
+    if name == "reddit_video_watch" {
+        return super::watch::watch_reddit(&args, service).await;
+    }
     if name == "x_video_transcript" {
-        return fetch_x_video_transcript(&args, service).await;
+        return fetch_x_video_transcript(&args, service)
+            .await
+            .map(WebMcpOutcome::text);
     }
     if name == "reddit_video_transcript" {
-        return fetch_reddit_video_transcript(&args, service).await;
+        return fetch_reddit_video_transcript(&args, service)
+            .await
+            .map(WebMcpOutcome::text);
     }
     let include_media = args
         .get("include_media")
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let raw = service.call_rpc(site, name, args).await?;
-    match site {
-        WebMcpSite::X => {
-            Ok(enrich_x_output(&raw, name == "x_thread", include_media, service).await)
-        }
+    let text = match site {
+        WebMcpSite::X => enrich_x_output(&raw, name == "x_thread", include_media, service).await,
         WebMcpSite::Reddit => {
-            Ok(enrich_reddit_output(&raw, name == "reddit_post", include_media, service).await)
+            enrich_reddit_output(&raw, name == "reddit_post", include_media, service).await
         }
-        WebMcpSite::Youtube => Ok(raw),
-    }
+        WebMcpSite::Youtube => raw,
+    };
+    Ok(WebMcpOutcome::text(text))
 }
 
 async fn fetch_x_video_transcript(args: &Value, service: &WebMcpService) -> Result<String, String> {
@@ -505,10 +555,15 @@ fn validate_required_arg(name: &str, args: &Value) -> Result<(), String> {
     let required = match name {
         "reddit_search" | "x_search" | "youtube_search" => Some("query"),
         "reddit_subreddit" => Some("subreddit"),
-        "reddit_post" | "reddit_video_transcript" | "x_thread" | "x_video_transcript" => {
+        "reddit_post"
+        | "reddit_video_transcript"
+        | "reddit_video_watch"
+        | "x_thread"
+        | "x_video_transcript"
+        | "x_video_watch" => Some("url_or_id"),
+        "youtube_video" | "youtube_transcript" | "youtube_watch" | "youtube_comments" => {
             Some("url_or_id")
         }
-        "youtube_video" | "youtube_transcript" | "youtube_comments" => Some("url_or_id"),
         "reddit_user" | "x_profile" => Some("username"),
         _ => None,
     };
@@ -532,6 +587,38 @@ fn tool_defs(site: WebMcpSite) -> Value {
         WebMcpSite::X => x_tools(),
         WebMcpSite::Youtube => youtube_tools(),
     }
+}
+
+fn watch_input_schema(url_desc: &str) -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "url_or_id": { "type": "string", "description": url_desc },
+            "start_sec": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Optional start time in seconds (default: start of video)."
+            },
+            "end_sec": {
+                "type": "number",
+                "minimum": 0,
+                "description": "Optional end time in seconds (default: end of video)."
+            },
+            "frames": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 48,
+                "description": "Number of evenly spread frames to return (default 12, max 48)."
+            },
+            "layout": {
+                "type": "string",
+                "enum": ["grid", "individual"],
+                "description": "Picture layout: 'grid' (default, timestamped contact sheets) or 'individual' (one timestamped picture per frame)."
+            }
+        },
+        "required": ["url_or_id"],
+        "additionalProperties": false
+    })
 }
 
 fn reddit_tools() -> Value {
@@ -602,6 +689,11 @@ fn reddit_tools() -> Value {
             }
         },
         {
+            "name": "reddit_video_watch",
+            "description": "Watch a Reddit video post as evenly spread, timestamped pictures (contact sheets by default or individual frames) so you can see what happens visually.",
+            "inputSchema": watch_input_schema("Reddit post URL, permalink or base36 post id.")
+        },
+        {
             "name": "reddit_user",
             "description": "Read recent posts or comments from a Reddit user.",
             "inputSchema": {
@@ -668,6 +760,11 @@ fn x_tools() -> Value {
             }
         },
         {
+            "name": "x_video_watch",
+            "description": "Watch an X (Twitter) video post as evenly spread, timestamped pictures (contact sheets by default or individual frames) so you can see what happens visually.",
+            "inputSchema": watch_input_schema("Full x.com/twitter.com status URL or numeric status id.")
+        },
+        {
             "name": "x_profile",
             "description": "Read an X user's profile summary and recent posts.",
             "inputSchema": {
@@ -731,6 +828,11 @@ fn youtube_tools() -> Value {
             }
         },
         {
+            "name": "youtube_watch",
+            "description": "Watch a YouTube video or Short as evenly spread, timestamped pictures (contact sheets by default or individual frames) so you can see what happens visually.",
+            "inputSchema": watch_input_schema("YouTube URL, Shorts URL, or 11-char video id.")
+        },
+        {
             "name": "youtube_comments",
             "description": "Fetch top comments from a YouTube video.",
             "inputSchema": {
@@ -766,23 +868,49 @@ mod tests {
         let svc = WebMcpService::new(transport);
 
         let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        let reddit_tools = ask(list, WebMcpSite::Reddit, &svc).await["result"]["tools"]
+            .as_array()
+            .cloned()
+            .expect("reddit tools");
+        let x_tools = ask(list, WebMcpSite::X, &svc).await["result"]["tools"]
+            .as_array()
+            .cloned()
+            .expect("x tools");
+        let yt_tools = ask(list, WebMcpSite::Youtube, &svc).await["result"]["tools"]
+            .as_array()
+            .cloned()
+            .expect("youtube tools");
+        assert_eq!(reddit_tools.len(), 7);
+        assert_eq!(x_tools.len(), 6);
+        assert_eq!(yt_tools.len(), 6);
+
+        // Verify all three watch tools share identical argument keys.
+        let find_props = |tools: &[Value], name: &str| -> Vec<String> {
+            let tool = tools
+                .iter()
+                .find(|t| t["name"] == name)
+                .expect("watch tool present");
+            let mut keys: Vec<String> = tool["inputSchema"]["properties"]
+                .as_object()
+                .expect("props")
+                .keys()
+                .cloned()
+                .collect();
+            keys.sort();
+            keys
+        };
+        let expected_keys = vec![
+            "end_sec".to_owned(),
+            "frames".to_owned(),
+            "layout".to_owned(),
+            "start_sec".to_owned(),
+            "url_or_id".to_owned(),
+        ];
+        assert_eq!(find_props(&yt_tools, "youtube_watch"), expected_keys);
+        assert_eq!(find_props(&x_tools, "x_video_watch"), expected_keys);
         assert_eq!(
-            ask(list, WebMcpSite::Reddit, &svc).await["result"]["tools"]
-                .as_array()
-                .map(Vec::len),
-            Some(6)
-        );
-        assert_eq!(
-            ask(list, WebMcpSite::X, &svc).await["result"]["tools"]
-                .as_array()
-                .map(Vec::len),
-            Some(5)
-        );
-        assert_eq!(
-            ask(list, WebMcpSite::Youtube, &svc).await["result"]["tools"]
-                .as_array()
-                .map(Vec::len),
-            Some(5)
+            find_props(&reddit_tools, "reddit_video_watch"),
+            expected_keys
         );
 
         let yt = ask(
@@ -802,5 +930,46 @@ mod tests {
         )
         .await;
         assert_eq!(missing["result"]["isError"], true);
+
+        // Watch tool argument validation returns clear MCP errors before network calls.
+        let bad_frames = ask(
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"youtube_watch","arguments":{"url_or_id":"oj-IjZr5Uyo","frames":99}}}"#,
+            WebMcpSite::Youtube,
+            &svc,
+        )
+        .await;
+        assert_eq!(bad_frames["result"]["isError"], true);
+        assert!(bad_frames["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("1 and 48"));
+
+        let bad_layout = ask(
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"x_video_watch","arguments":{"url_or_id":"123456","layout":"strip"}}}"#,
+            WebMcpSite::X,
+            &svc,
+        )
+        .await;
+        assert_eq!(bad_layout["result"]["isError"], true);
+
+        let bad_window = ask(
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"reddit_video_watch","arguments":{"url_or_id":"1ykx7wp","start_sec":10,"end_sec":5}}}"#,
+            WebMcpSite::Reddit,
+            &svc,
+        )
+        .await;
+        assert_eq!(bad_window["result"]["isError"], true);
+
+        // Picture outcome serializes text plus MCP image content blocks.
+        let outcome = WebMcpOutcome {
+            text: r#"{"returned_frames":1}"#.to_owned(),
+            images: vec![("image/jpeg".to_owned(), "AAAA".to_owned())],
+        };
+        let wire = outcome.to_result_json();
+        assert_eq!(wire["isError"], false);
+        assert_eq!(wire["content"][0]["type"], "text");
+        assert_eq!(wire["content"][1]["type"], "image");
+        assert_eq!(wire["content"][1]["mimeType"], "image/jpeg");
+        assert_eq!(wire["content"][1]["data"], "AAAA");
     }
 }
