@@ -136,6 +136,20 @@ impl DriverClient {
         self.is_connected()
     }
 
+    /// Start it if need be, and wait for that no longer than `limit`. A slower start goes on
+    /// in the background, for the next one who asks.
+    pub(super) async fn start_within(self: &Arc<Self>, limit: Duration) -> bool {
+        self.wanted.store(true, Ordering::Release);
+        let driver = Arc::clone(self);
+        let start = tokio::spawn(async move {
+            if let Err(err) = driver.start().await {
+                log::info!("driver: did not start: {err}");
+            }
+        });
+        let _ = timeout(limit, start).await;
+        self.is_connected()
+    }
+
     /// Start it for somebody who waits for it: a failure a moment ago does not count, and one
     /// is not the end.
     async fn start_now(&self) -> Result<(), String> {

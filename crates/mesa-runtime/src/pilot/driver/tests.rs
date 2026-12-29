@@ -315,6 +315,7 @@ async fn the_driver_starts_once_and_stays_stopped() {
 mod reactions {
     use super::*;
     use crate::pilot::{mcp::PilotServer, PilotService};
+    use mesa_proto::{ShizukuState, ShizukuStatus};
     use serde_json::{json, Value};
 
     const TREE: &[u8] = b"TREE {\"pkg\":\"org.example.timer\",\"w\":1000,\"h\":2000}\n";
@@ -456,6 +457,43 @@ mod reactions {
         );
         assert!(got.to_string().contains("too old"), "{got}");
         assert!(sent.is_empty(), "{sent:?}");
+    }
+
+    fn with_shizuku(runner: Arc<dyn RishRunner>, state: ShizukuState) -> Arc<PilotService> {
+        let pilot = PilotService::with_runner(std::path::Path::new("."), "com.thamir.mesa", runner);
+        let status = pilot.status();
+        pilot.set_status(ShizukuStatus { state, ..status });
+        Arc::new(pilot)
+    }
+
+    #[tokio::test]
+    async fn the_first_tap_starts_the_driver_and_later_ones_use_it() {
+        let shell = Arc::new(FakeLauncher::default());
+        let pilot = with_shizuku(shell.clone(), ShizukuState::Connected);
+        let tap = json!([{"tap":{"x":4,"y":5}}]);
+        for _ in 0..2 {
+            let got = batch(pilot.clone(), tap.clone()).await;
+            assert!(got.to_string().contains("-> driver"), "{got}");
+        }
+        assert_eq!(shell.starts.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn a_driver_that_does_not_come_leaves_the_tap_to_the_shell() {
+        let pilot = with_shizuku(Arc::new(NoShell), ShizukuState::Connected);
+        let began = std::time::Instant::now();
+        let got = batch(pilot, json!([{"tap":{"x":4,"y":5}}])).await;
+        assert!(got.to_string().contains("input tap 4 5 -> exit 0"), "{got}");
+        assert!(began.elapsed() < Duration::from_secs(6), "{got}");
+    }
+
+    #[tokio::test]
+    async fn without_shizuku_nobody_starts_the_driver() {
+        let shell = Arc::new(FakeLauncher::default());
+        let pilot = with_shizuku(shell.clone(), ShizukuState::NotRunning);
+        let call = pilot.begin_call();
+        pilot.wake_driver(&call).await;
+        assert_eq!(shell.starts.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]

@@ -202,6 +202,9 @@ impl PilotServer {
 
     /// Route a tool name to its group implementation.
     pub(super) async fn dispatch(&self, name: &str, args: &Value, call: &PilotCall) -> ToolOutcome {
+        if matches!(name, "tap" | "swipe" | "screenshot" | "run_actions") {
+            self.service.wake_driver(call).await;
+        }
         let result = match name {
             "install_apk" | "launch_app" | "force_stop" | "uninstall_app" | "list_packages"
             | "watch_logs" => self.call_app_tool(name, args, call).await,

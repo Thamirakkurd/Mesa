@@ -63,6 +63,8 @@ pub(crate) type PreStatusHook = Arc<dyn Fn() + Send + Sync>;
 /// How long `begin_capture` waits after asking the host to hide the pill,
 /// so the hide lands before `screencap`/`screenrecord` starts.
 pub const CAPTURE_HIDE_DELAY: Duration = Duration::from_millis(220);
+/// How long a tool waits for the driver before it does without.
+const DRIVER_WAIT: Duration = Duration::from_secs(3);
 /// Timeout for the best-effort automatic return-to-Mesa command.
 pub const AUTO_RETURN_TIMEOUT: Duration = Duration::from_secs(5);
 /// `return_to_mesa` fast path: how long it waits for a free `rish_lock`
@@ -340,6 +342,21 @@ impl PilotService {
             self.driver.prewarm();
         }
         connected
+    }
+
+    /// Get the driver going for a tool of Pilot, which works many times faster with it. When
+    /// it does not start soon, the tool goes on through the shell.
+    pub(crate) async fn wake_driver(&self, call: &PilotCall) {
+        let shizuku =
+            self.status().state == ShizukuState::Connected || self.warmed.load(Ordering::SeqCst);
+        if !shizuku || self.driver.is_connected() || call.ensure_live().is_err() {
+            return;
+        }
+        tokio::select! {
+            biased;
+            () = call.token.cancelled() => {}
+            _ = self.driver.start_within(DRIVER_WAIT) => {}
+        }
     }
 
     /// Tear down the persistent `mesa-driver` helper cleanly if running.
