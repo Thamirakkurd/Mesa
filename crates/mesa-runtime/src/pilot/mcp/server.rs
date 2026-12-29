@@ -11,8 +11,12 @@ pub(super) fn initialize_result() -> Value {
             "name": SERVER_NAME,
             "version": env!("CARGO_PKG_VERSION"),
         },
-        "instructions": "Mesa's Android control plane. Call ui_snapshot before tap(ref_id) \
-                         and screenshot to inspect layout or visual bugs. For builds use \
+        "instructions": "Mesa's Android control plane. The phone acts in milliseconds and \
+                         your own turns take seconds, so do as much as you can in each call: \
+                         run_actions opens an app, waits for a label, taps by visible text, \
+                         types and draws, and screenshot_after shows the end. Look first with \
+                         ui_snapshot or screenshot only when you do not know the screen. To \
+                         draw a picture give draw_path a small svg and a box. For builds use \
                          the closed-loop CI tools instead of local JDK/Android SDK installs.",
     })
 }
@@ -202,7 +206,10 @@ impl PilotServer {
 
     /// Route a tool name to its group implementation.
     pub(super) async fn dispatch(&self, name: &str, args: &Value, call: &PilotCall) -> ToolOutcome {
-        if matches!(name, "tap" | "swipe" | "screenshot" | "run_actions") {
+        if matches!(
+            name,
+            "tap" | "swipe" | "draw_path" | "screenshot" | "run_actions"
+        ) {
             self.service.wake_driver(call).await;
         }
         let result = match name {
@@ -573,7 +580,7 @@ impl PilotServer {
                         ));
                     }
                     let remaining = deadline.saturating_duration_since(Instant::now());
-                    let poll = WAIT_POLL_INTERVAL.min(remaining);
+                    let poll = self.poll_interval().min(remaining);
                     tokio::select! {
                         biased;
                         _ = call.token.cancelled() => {
@@ -860,6 +867,11 @@ impl PilotServer {
         if !leaves {
             self.service.refuse_locked(call, display_id).await?;
         }
+        if name == "draw_path" {
+            if let Some(drawn) = self.draw(args, call, display_id).await? {
+                return Ok(vec![drawn]);
+            }
+        }
         let resolved = self.resolve_text_target(name, args, call).await?;
         // Use the already connected Shizuku driver. The shell remains the path
         // for unsupported durations or when the driver is not available.
@@ -936,19 +948,118 @@ impl PilotServer {
         }
     }
 
-    /// `tap` / `long_press` with `text` (and no `ref_id`): dump the UI now,
-    /// find the element by label / resource-id and target its ref.
+    /// The lines of a `draw_path` call, in pixels of the screen.
+    fn strokes(&self, args: &Value) -> Result<Vec<Vec<(i32, i32)>>, String> {
+        if let Some(svg) = optional_str(args, "svg") {
+            let [from, to] = input::parse_box(args)?;
+            return svg::strokes(
+                &svg,
+                self.screen_point(args, from.0, from.1)?,
+                self.screen_point(args, to.0, to.1)?,
+            );
+        }
+        let place = |stroke: &Vec<(i32, i32)>| {
+            let points = stroke.iter().map(|(x, y)| self.screen_point(args, *x, *y));
+            points.collect::<Result<Vec<_>, String>>()
+        };
+        input::parse_strokes(args)?.iter().map(place).collect()
+    }
+
+    /// Draw with the driver, each line in one go. `None` when it is not there.
+    async fn draw(
+        &self,
+        args: &Value,
+        call: &PilotCall,
+        display: Option<u32>,
+    ) -> Result<Option<String>, String> {
+        let strokes = self.strokes(args)?;
+        if !self.service.driver().is_connected() {
+            return Ok(None);
+        }
+        let _slot = self.service.lock_shell(call).await?;
+        let hands = self.service.hands_on(display);
+        let Some(hands) = hands.filter(|hands| hands.has_shizuku()) else {
+            return Ok(None);
+        };
+        let speed = args.get("speed").and_then(Value::as_f64);
+        let start = Instant::now();
+        for (index, stroke) in strokes.iter().enumerate() {
+            call.ensure_live()?;
+            let line = async {
+                let ms = input::stroke_ms(stroke, speed);
+                let drawn = hands.trace_in(ms, stroke, display).await;
+                tokio::time::sleep(STROKE_GAP).await;
+                drawn.map_err(|err| err.to_string())
+            };
+            let drawn = tokio::select! {
+                biased;
+                _ = call.token.cancelled() => Err(rish::CANCELLED.to_owned()),
+                drawn = line => drawn,
+            };
+            // What is on the picture already stays. Never draw a line twice.
+            drawn.map_err(|err| {
+                let total = strokes.len();
+                format!("draw_path stopped at line {} of {total}: {err}", index + 1)
+            })?;
+        }
+        let points: usize = strokes.iter().map(Vec::len).sum();
+        Ok(Some(format!(
+            "drew {} line(s) with {points} points -> driver ({} ms)",
+            strokes.len(),
+            start.elapsed().as_millis()
+        )))
+    }
+
+    /// How long to wait before the next look at a page that is still opening.
+    fn poll_interval(&self) -> Duration {
+        if self.service.driver().is_connected() {
+            QUICK_POLL_INTERVAL
+        } else {
+            WAIT_POLL_INTERVAL
+        }
+    }
+
+    /// `tap` / `long_press` with `text` (and no `ref_id`): find the element by label /
+    /// resource-id and target its ref. A page that is still opening gets a moment.
     async fn resolve_text_target(
         &self,
         name: &str,
         args: &Value,
         call: &PilotCall,
     ) -> Result<Value, String> {
+        let deadline = Instant::now() + LABEL_WAIT;
+        loop {
+            let found = self.find_text_target(name, args, call).await?;
+            if let Some(found) = found {
+                return Ok(found);
+            }
+            if Instant::now() >= deadline {
+                let needle = optional_str(args, "text").unwrap_or_default();
+                return Err(format!(
+                    "{name}: no on-screen element matches text '{needle}'; \
+                     call ui_snapshot to see the available labels"
+                ));
+            }
+            tokio::select! {
+                biased;
+                _ = call.token.cancelled() => return Err(rish::CANCELLED.to_owned()),
+                _ = tokio::time::sleep(self.poll_interval()) => {}
+            }
+        }
+    }
+
+    /// One look for [`Self::resolve_text_target`].
+    async fn find_text_target(
+        &self,
+        name: &str,
+        args: &Value,
+        call: &PilotCall,
+    ) -> Result<Option<Value>, String> {
         if !matches!(name, "tap" | "long_press") || optional_str(args, "ref_id").is_some() {
-            return Ok(args.clone());
+            return Ok(Some(args.clone()));
         }
         let Some(needle) = optional_str(args, "text") else {
-            return Ok(args.clone());
+            return Ok(Some(args.clone()));
         };
         let elements = match self.service.read_screen().await {
             Some(screen) => screen.elements,
@@ -970,16 +1081,13 @@ impl PilotServer {
             }
         };
         let Some(element) = ui_tree::find_element(&elements, &needle) else {
-            return Err(format!(
-                "{name}: no on-screen element matches text '{needle}'; \
-                 call ui_snapshot to see the available labels"
-            ));
+            return Ok(None);
         };
         let ref_id = element.ref_id.clone();
         self.service.cache_snapshot(elements);
         let mut resolved = args.clone();
         resolved["ref_id"] = json!(ref_id);
-        Ok(resolved)
+        Ok(Some(resolved))
     }
 
     /// Optional settle + `verify_after: "diff"` text + `snapshot_after`
@@ -1081,6 +1189,29 @@ impl PilotServer {
                     let result = rule.run(&self.service, call, display_id).await.map_err(|e|
                         format!("{}\n{step}. react FAILED: {e}\nstopped at action {step} of {total}; nothing after it ran", lines.join("\n")))?;
                     lines.push(format!("{step}. {result}"));
+                }
+                actions::Action::Step { tool, args } => {
+                    let done = if *tool == "launch_app" {
+                        self.call_app_tool(tool, args, call).await
+                    } else {
+                        self.call_nav_tool(tool, args, call).await
+                    };
+                    let done = done.and_then(|outcome| match *tool {
+                        "launch_app" if !outcome.text.starts_with("exit 0") => Err(outcome.text),
+                        // What Android tells about a start is long, and all of it was fine.
+                        "launch_app" => Ok("opened".to_owned()),
+                        _ => Ok(outcome.text),
+                    });
+                    match done {
+                        Ok(done) => lines.push(format!("{step}. {tool}: {done}")),
+                        Err(err) => {
+                            lines.push(format!("{step}. {tool} FAILED: {err}"));
+                            return Err(format!(
+                                "{}\nstopped at action {step} of {total}; nothing after it ran",
+                                lines.join("\n")
+                            ));
+                        }
+                    }
                 }
                 actions::Action::Wait(ms) => {
                     tokio::select! {
@@ -1273,15 +1404,11 @@ impl PilotServer {
                 Ok(vec![input::long_press_command(x, y, duration, display_id)])
             }
             "draw_path" => {
-                let strokes = input::parse_strokes(args)?;
+                let strokes = self.strokes(args)?;
                 strokes
                     .iter()
-                    .map(|stroke| {
-                        let points = stroke
-                            .iter()
-                            .map(|(x, y)| self.screen_point(args, *x, *y))
-                            .collect::<Result<Vec<_>, String>>()?;
-                        input::draw_stroke_command(&points, display_id)
+                    .map(|points| {
+                        input::draw_stroke_command(points, display_id)
                             .ok_or_else(|| "draw_path stroke has no points".to_owned())
                     })
                     .collect()

@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use super::{
     apps, burst, ci_tools, input, paths,
     rish::{self, RishOutput},
-    smooth, ui_tree, vision, BridgeLease, CallScope, PilotCall, PilotOwner, PilotService,
+    smooth, svg, ui_tree, vision, BridgeLease, CallScope, PilotCall, PilotOwner, PilotService,
 };
 use crate::provider::tools::ToolWorkspace;
 use crate::util::args::{optional_i32, optional_str, optional_u32, required_str};
@@ -50,6 +50,12 @@ const MAX_COMMAND_BYTES: usize = 2 * 1024;
 const DEFAULT_WAIT_TIMEOUT_SEC: u32 = 10;
 /// Poll interval for `wait_for_ui` while the deadline has not passed.
 const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(700);
+/// The same with the driver, which reads the screen in a few milliseconds.
+const QUICK_POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// How long a tap by text waits for a page that is still opening.
+const LABEL_WAIT: Duration = Duration::from_secs(4);
+/// Between two lines of a drawing, so that no app takes them for a double tap.
+const STROKE_GAP: Duration = Duration::from_millis(20);
 /// Host-side bound for one `ui_snapshot` dump (device `timeout 6` inside).
 const UI_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Default settle delay before an input tool's `screenshot_after` capture.

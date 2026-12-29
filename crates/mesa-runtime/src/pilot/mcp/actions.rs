@@ -39,6 +39,8 @@ pub(super) enum Action {
     Input { tool: String, args: Value },
     /// Host-side pause in milliseconds (clamped to [`MAX_WAIT_MS`]).
     Wait(u64),
+    /// Open an app, or wait until something is on the screen: a tool plus its arguments.
+    Step { tool: &'static str, args: Value },
     /// Watch for a visual cue and send at most one gesture locally.
     React(super::reaction::Reaction),
 }
@@ -89,9 +91,33 @@ fn parse_action(item: &Value, inherited: &[(&str, Option<&Value>)]) -> Result<Ac
             .ok_or_else(|| "wait takes milliseconds, e.g. {\"wait\":300}".to_owned())?;
         return Ok(Action::Wait(ms.min(MAX_WAIT_MS)));
     }
+    let step = match key.as_str() {
+        "launch_app" => Some(("launch_app", "package")),
+        "wait_for" | "wait_for_ui" => Some(("wait_for_ui", "text_or_id")),
+        _ => None,
+    };
+    if let Some((tool, needed)) = step {
+        let mut args = match value {
+            Value::String(text) => json!({ needed: text }),
+            Value::Object(_) => value.clone(),
+            _ => json!({}),
+        };
+        if args.get(needed).and_then(Value::as_str).is_none() {
+            return Err(format!("{key} takes a text, e.g. {{\"{key}\":\"...\"}}"));
+        }
+        if let Some(map) = args.as_object_mut() {
+            for name in BATCH_ONLY_KEYS {
+                map.remove(name);
+            }
+            if let (_, Some(display)) = inherited[0] {
+                map.entry("display_id").or_insert_with(|| display.clone());
+            }
+        }
+        return Ok(Action::Step { tool, args });
+    }
     if !ACTION_TOOLS.contains(&key.as_str()) {
         return Err(format!(
-            "unknown action {key}; use one of {}, wait",
+            "unknown action {key}; use one of {}, launch_app, wait_for, wait",
             ACTION_TOOLS.join(", ")
         ));
     }
@@ -112,6 +138,10 @@ fn parse_action(item: &Value, inherited: &[(&str, Option<&Value>)]) -> Result<Ac
         for (name, value) in defaults {
             map.entry(name).or_insert_with(|| value.clone());
         }
+    }
+    if let Some(svg) = args.get("svg").and_then(Value::as_str) {
+        crate::pilot::input::parse_box(&args)?;
+        crate::pilot::svg::strokes(svg, (0, 0), (1000, 1000))?;
     }
     Ok(Action::Input {
         tool: key.clone(),
@@ -170,6 +200,37 @@ mod tests {
         }
         assert_eq!(actions[5], Action::Wait(250));
         assert_eq!(actions[6], Action::Wait(MAX_WAIT_MS));
+    }
+
+    #[test]
+    fn a_batch_can_open_an_app_and_wait_for_it() {
+        let actions = parse_actions(&json!({"actions": [
+            {"launch_app": "com.example.paint"},
+            {"wait_for": "New drawing"},
+            {"wait_for": {"text_or_id": "Save", "timeout_sec": 3}},
+            {"draw_path": {"svg": "M0 0h9", "box": [10, 20, 300, 300]}},
+        ]}))
+        .expect("actions");
+        let step = |tool, args| Action::Step { tool, args };
+        assert_eq!(
+            actions[..3],
+            [
+                step("launch_app", json!({"package": "com.example.paint"})),
+                step("wait_for_ui", json!({"text_or_id": "New drawing"})),
+                step(
+                    "wait_for_ui",
+                    json!({"text_or_id": "Save", "timeout_sec": 3})
+                ),
+            ]
+        );
+        for bad in [
+            json!({"launch_app": 3}),
+            json!({"wait_for": {}}),
+            json!({"draw_path": {"svg": "M0 0h9"}}),
+            json!({"draw_path": {"svg": "0 0", "box": [0, 0, 99, 99]}}),
+        ] {
+            assert!(parse_actions(&json!({ "actions": [{"wait": 1}, bad] })).is_err());
+        }
     }
 
     #[test]

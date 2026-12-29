@@ -420,10 +420,13 @@ pub(super) fn input_tool_specs() -> Vec<ToolSpec> {
         ),
         tool(
             "draw_path",
-            "Draw continuous finger strokes through many points (curves, signatures, \
-             canvas drawing): each stroke is one touch (DOWN, MOVE per point, UP) via \
-             `input motionevent` (Android 11+). Up to 20 strokes, 400 points each; \
-             10-40 points per curve is plenty, and each point takes ~0.1-0.3 s. \
+            "Draw with the finger on a canvas. For a picture give `svg`, a small SVG with \
+             plain numbers (path, circle, ellipse, line, polyline, polygon, rect; outlines \
+             only, no transform) or only the data of a path, in any units, and `box`, the \
+             free place on the screen. Mesa scales the whole drawing into the box, so you do \
+             not work out positions. Send the whole picture in one call: it takes a few \
+             seconds. For exact places on the screen (signatures, single curves) give \
+             `strokes` instead, up to 100 with 400 points each. \
              A stroke may also be a shape object the server samples into points: \
              {\"circle\":{\"cx\":..,\"cy\":..,\"r\":..}}, \
              {\"ellipse\":{\"cx\":..,\"cy\":..,\"rx\":..,\"ry\":..}}, \
@@ -433,6 +436,24 @@ pub(super) fn input_tool_specs() -> Vec<ToolSpec> {
              {\"polyline\":{\"points\":[[x,y],...]}} or \
              {\"bezier\":{\"points\":[[x,y],[x,y],[x,y]]}} (optional \"steps\").",
             with_screenshot_after(json!({
+                "svg": {
+                    "type": "string",
+                    "description": "A small SVG, or the d of one path, e.g. \
+                                    \"M0 0L5 -8L10 0C20 5 20 20 5 20Z\". Needs box.",
+                },
+                "box": {
+                    "type": "array",
+                    "description": "[x, y, width, height] on the screen. The svg is drawn as \
+                                    large as it fits, in the middle.",
+                    "items": {"type": "number"},
+                    "minItems": 4,
+                    "maxItems": 4,
+                },
+                "speed": {
+                    "type": "number",
+                    "description": "Pixels per millisecond (default 4). Lower it when an app \
+                                    leaves gaps.",
+                },
                 "strokes": {
                     "type": "array",
                     "description": "List of strokes; each stroke is a list of [x, y] points \
@@ -461,8 +482,10 @@ pub(super) fn input_tool_specs() -> Vec<ToolSpec> {
         ),
         tool(
             "run_actions",
-            "Run up to 60 input actions in order in one call, stopping at the first \
-             failure: each item is {\"tap\":{...}}, {\"long_press\":{...}}, \
+            "Do a whole task in one call: up to 60 actions in order, stopping at the first \
+             failure. Each item is {\"launch_app\":\"package\"}, {\"wait_for\":\"label\"}, \
+             {\"tap\":{...}} (with \"text\" it waits up to 4 s for that label), \
+             {\"long_press\":{...}}, \
              {\"swipe\":{...}}, {\"draw_path\":{...} or [[x,y],...]}, \
              {\"type_text\":{...} or \"text\"}, {\"press_key\":\"BACK\" or {...}} or \
              {\"wait\":ms}, using the same arguments as the single tools. display_id and \

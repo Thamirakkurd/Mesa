@@ -82,14 +82,16 @@ pub const DEFAULT_CLEAR_CHARS: u32 = 100;
 /// Most characters `type_text(clear_first)` removes per direction.
 pub const MAX_CLEAR_CHARS: u32 = 1_000;
 /// Most strokes in one `draw_path` call.
-pub const MAX_STROKES: usize = 20;
+pub const MAX_STROKES: usize = 100;
 /// Most points in one `draw_path` stroke.
 pub const MAX_STROKE_POINTS: usize = 400;
 /// Most points across all strokes of one `draw_path` call.
-pub const MAX_TOTAL_POINTS: usize = 1_200;
+pub const MAX_TOTAL_POINTS: usize = 4_000;
+/// How fast the finger draws when nobody says so, in pixels per millisecond.
+const DRAW_SPEED: f64 = 4.0;
 
 /// Error for a `draw_path` call without usable strokes.
-const STROKES_HINT: &str = "draw_path requires strokes: [[[x,y],...], {\"circle\":{\"cx\":..,\"cy\":..,\"r\":..}}, ...] or points: [[x,y],...]";
+const STROKES_HINT: &str = "draw_path requires svg with box: [x,y,width,height], or strokes: [[[x,y],...], {\"circle\":{\"cx\":..,\"cy\":..,\"r\":..}}, ...] or points: [[x,y],...]";
 
 /// Points sampled per full circle/ellipse when `steps` is not given.
 const SHAPE_STEPS: usize = 36;
@@ -466,6 +468,37 @@ fn parse_stroke_entry(stroke: &Value, index: usize) -> Result<Vec<(i32, i32)>, S
          {{\"circle\":{{\"cx\":1,\"cy\":2,\"r\":3}}}}",
         index + 1
     ))
+}
+
+/// The corners of `box`: `[x, y, width, height]`, where `draw_path` puts an `svg`.
+pub fn parse_box(args: &Value) -> Result<[(i32, i32); 2], String> {
+    let numbers: Option<Vec<i32>> = args.get("box").and_then(Value::as_array).and_then(|all| {
+        all.iter()
+            .map(|one| {
+                one.as_f64()
+                    .map(|one| one.round().clamp(-1.0e6, 1.0e6) as i32)
+            })
+            .collect()
+    });
+    match numbers.as_deref() {
+        Some(&[x, y, width, height]) if width >= 10 && height >= 10 => {
+            Ok([(x, y), (x + width, y + height)])
+        }
+        _ => Err(
+            "draw_path with svg needs box: [x, y, width, height], the free place on the screen"
+                .to_owned(),
+        ),
+    }
+}
+
+/// How long the finger takes along a line, at `speed` pixels per millisecond.
+pub fn stroke_ms(points: &[(i32, i32)], speed: Option<f64>) -> u32 {
+    let speed = speed.unwrap_or(DRAW_SPEED).clamp(0.2, 20.0);
+    let length: f64 = points
+        .windows(2)
+        .map(|pair| f64::from(pair[0].0 - pair[1].0).hypot(f64::from(pair[0].1 - pair[1].1)))
+        .sum();
+    (length / speed).clamp(24.0, 4000.0) as u32
 }
 
 /// Parse `draw_path` arguments: `strokes` (list of point lists or shape

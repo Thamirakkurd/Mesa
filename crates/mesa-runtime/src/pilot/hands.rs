@@ -245,7 +245,17 @@ impl Hands<'_> {
 
     /// Go along a path with the finger down.
     pub async fn trace(&self, path: &[(i32, i32)], display: Option<u32>) -> Result<(), HandsError> {
-        let ms = Stroke::duration_ms(path);
+        self.trace_in(Stroke::duration_ms(path), path, display)
+            .await
+    }
+
+    /// Like [`Self::trace`], in this many milliseconds.
+    pub async fn trace_in(
+        &self,
+        ms: u32,
+        path: &[(i32, i32)],
+        display: Option<u32>,
+    ) -> Result<(), HandsError> {
         let mut line = format!("TRACE {ms} {}", display.unwrap_or(0));
         for (x, y) in path {
             line.push_str(&format!(" {x} {y}"));

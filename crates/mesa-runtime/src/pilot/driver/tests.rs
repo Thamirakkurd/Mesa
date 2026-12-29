@@ -497,6 +497,99 @@ mod reactions {
     }
 
     #[tokio::test]
+    async fn a_picture_is_drawn_line_by_line_inside_of_its_box() {
+        let pilot = service();
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let seen = sent.clone();
+        let _events = attach(
+            &pilot.driver(),
+            move |line| {
+                seen.lock().unwrap().push(line.to_owned());
+                b"OK\n".to_vec()
+            },
+            none,
+        )
+        .await;
+        let svg = "<svg><path d='M0 0H4V4'/><circle cx='2' cy='2' r='1'/></svg>";
+        let got = batch(
+            pilot,
+            json!([{"draw_path": {"svg": svg, "box": [100, 200, 400, 400], "display_id": 2}}]),
+        )
+        .await;
+        assert_eq!(got["isError"], false, "{got}");
+        assert!(got.to_string().contains("drew 2 line(s)"), "{got}");
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent[0], "TRACE 200 2 100 200 500 200 500 600");
+        assert!(sent[1].starts_with("TRACE 157 2 400 400 "), "{}", sent[1]);
+    }
+
+    #[tokio::test]
+    async fn a_drawing_stops_at_the_first_line_that_fails() {
+        let pilot = service();
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        let _events = attach(
+            &pilot.driver(),
+            move |_| match seen.fetch_add(1, Ordering::Relaxed) {
+                0 => b"OK\n".to_vec(),
+                _ => b"ERR locked org.example.bank\n".to_vec(),
+            },
+            none,
+        )
+        .await;
+        let lines = json!({"strokes": [[[1, 1], [9, 9]], [[2, 2], [8, 8]], [[3, 3], [7, 7]]]});
+        let got = batch(pilot, json!([{ "draw_path": lines }])).await;
+        assert!(got.to_string().contains("stopped at line 2 of 3"), "{got}");
+        assert_eq!(count.load(Ordering::Relaxed), 2, "never by another way");
+    }
+
+    #[tokio::test]
+    async fn a_batch_opens_an_app_and_goes_on() {
+        let actions = json!([{"launch_app": "org.example.paint"}, {"tap": {"x": 4, "y": 5}}]);
+        let got = batch(service(), actions).await;
+        assert_eq!(got["isError"], false, "{got}");
+        let told = got["content"][0]["text"].as_str().unwrap();
+        assert!(told.contains("1. launch_app: opened\n2. tap: "), "{told}");
+        let bad = json!([{"launch_app": "not a package"}, {"tap": {"x": 4, "y": 5}}]);
+        let got = batch(service(), bad).await;
+        assert!(
+            got.to_string().contains("stopped at action 1 of 2"),
+            "{got}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tap_by_text_waits_for_a_button_that_comes_later() {
+        let pilot = service();
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let seen = sent.clone();
+        let looks = AtomicUsize::new(0);
+        let _events = attach(
+            &pilot.driver(),
+            move |line| {
+                if line != "TREE 0" {
+                    seen.lock().unwrap().push(line.to_owned());
+                    return b"OK\n".to_vec();
+                }
+                let label = if looks.fetch_add(1, Ordering::Relaxed) < 3 {
+                    "Loading"
+                } else {
+                    "New drawing"
+                };
+                let node = json!({"t": label, "b": [100, 200, 300, 400], "ck": true});
+                let tree = json!({"pkg": "a.b", "w": 1000, "h": 2000, "nodes": [node]});
+                format!("TREE {tree}\n").into_bytes()
+            },
+            none,
+        )
+        .await;
+        let got = batch(pilot, json!([{"tap": {"text": "New drawing"}}])).await;
+        assert_eq!(got["isError"], false, "{got}");
+        assert_eq!(*sent.lock().unwrap(), ["TAP 200 300 0"]);
+    }
+
+    #[tokio::test]
     async fn bad_rule_never_runs_the_first_tap() {
         let mut rule = rules();
         rule["react"]["rules"][1]["area"] = json!([450, 0, 25, 500]);

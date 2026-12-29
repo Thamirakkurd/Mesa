@@ -29,6 +29,7 @@ mod smooth;
 pub mod stage_server;
 pub mod status;
 pub mod stop;
+mod svg;
 pub mod ui_tree;
 pub mod vision;
 
