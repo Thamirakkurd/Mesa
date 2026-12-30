@@ -13,6 +13,8 @@ const ALIKE_ANYWHERE: f32 = 0.62;
 
 /// The user's part of what was heard while Mesa was reading `said` aloud, if there is any.
 pub fn over(heard: &str, said: &str) -> Option<String> {
+    use mesa_core::assistant::compact::{is_command, is_question};
+
     let letters = said.chars().filter(|c| c.is_alphabetic());
     let (total, latin) = letters.fold((0, 0), |(all, latin), c| {
         (all + 1, latin + usize::from(c.is_ascii()))
@@ -23,6 +25,21 @@ pub fn over(heard: &str, said: &str) -> Option<String> {
     }
     let words: Vec<&str> = heard.split_whitespace().collect();
     let mine: Vec<String> = said.split_whitespace().map(plain).collect();
+    // A spoken number has no letters to match. And a short fragment may
+    // glue an article to a word, particularly with a different voice language.
+    // Keep clear requests. The caller also checks explicit control words.
+    let fused = words.len() == SURE
+        && words.iter().any(|word| {
+            let heard = plain(word);
+            mine.iter().any(|word| {
+                word.chars().count() >= 4
+                    && heard.len() > word.len()
+                    && (heard.ends_with(word) || heard.starts_with(word))
+            })
+        });
+    if (total == 0 || fused) && !is_command(heard) && !is_question(heard) {
+        return None;
+    }
     let place = places(&words, &mine);
     let runs = runs(&place);
     let first = runs.iter().position(|run| {
@@ -198,6 +215,14 @@ mod tests {
         ] {
             assert_eq!(over(heard, SAID).as_deref(), Some(user), "{heard}");
         }
+    }
+
+    #[test]
+    fn short_playback_fragments_are_not_new_tasks() {
+        assert_eq!(over("Do us there?", "12"), None);
+        assert_eq!(over("Claudus Zatask.", "The task is finished."), None);
+        assert_eq!(over("Open Clock", "12").as_deref(), Some("Open Clock"));
+        assert_eq!(over("What now?", "12").as_deref(), Some("What now?"));
     }
 
     #[test]

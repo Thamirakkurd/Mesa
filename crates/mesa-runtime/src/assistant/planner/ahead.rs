@@ -5,31 +5,13 @@
 //! the user pauses, the reply to what was said so far is worked out too. If the words
 //! turn out to be the whole task, the first steps are ready the moment they stop.
 //!
-//! Only an app may already open. Everything else that was prepared waits for the end of
-//! the sentence, and then goes through the same checks as any other reply.
+//! The user can still change their mind. Keep the reply speculative until a complete
+//! command arrives, including when all it would do is open an app.
 
-use std::time::{Duration, Instant};
-
-use mesa_core::assistant::commands::AssistantCmd;
 use mesa_core::assistant::compact::{self, CompactScreen};
-use mesa_core::assistant::flow;
 use mesa_proto::AssistantMode;
 
-use super::{
-    ExecOutcome, PlannerDevice, PlannerHistoryTurn, PlannerModel, PlannerPrompt, PlannerState,
-};
-
-/// After this long, an app that was opened early has nothing to do with a new task.
-const EARLY_FRESH: Duration = Duration::from_secs(30);
-
-/// A step that was done while the user was still speaking.
-#[derive(Debug, Clone)]
-pub(super) struct Early {
-    /// What the user had said by then.
-    words: String,
-    step: String,
-    at: Instant,
-}
+use super::{PlannerDevice, PlannerHistoryTurn, PlannerModel, PlannerPrompt, PlannerState};
 
 /// What an idle assistant has at hand.
 pub struct Idle<'a> {
@@ -111,33 +93,6 @@ impl PlannerState {
             })
             .await;
         self.ahead.read = user;
-    }
-
-    /// "Open YouTube" need not wait for the end of a long sentence. The model has just
-    /// answered to what was said so far; if that only opens an app, do it now.
-    pub async fn open_early(&mut self, idle: &Idle<'_>, words: &str) {
-        let reply = self.ahead.reply.as_ref().map(|reply| reply.text.as_str());
-        let app = reply.and_then(|reply| flow::opens_now(words, reply));
-        let Some(target) = app.filter(|_| idle.mode == AssistantMode::Act) else {
-            return;
-        };
-        let step = format!("open {target}");
-        let open = AssistantCmd::Open { target };
-        if matches!(idle.device.execute(open).await, ExecOutcome::Executed) {
-            log::info!("assistant: did {step:?} while the user was still speaking");
-            self.early = Some(Early {
-                words: words.to_owned(),
-                step,
-                at: Instant::now(),
-            });
-        }
-    }
-
-    /// The step that was already done for the beginning of this task.
-    pub(super) fn take_early(&mut self, task: &str) -> Option<String> {
-        let early = self.early.take()?;
-        let fits = early.at.elapsed() < EARLY_FRESH && flow::begins_with(task, &early.words);
-        fits.then_some(early.step)
     }
 
     /// Work out the reply to what the user has said so far.

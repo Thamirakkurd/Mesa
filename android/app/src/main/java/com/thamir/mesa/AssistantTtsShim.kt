@@ -8,7 +8,6 @@ import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import java.io.File
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Thin Android TextToSpeech shim for Planner spoken replies.
@@ -26,13 +25,13 @@ object AssistantTtsShim {
     @Volatile
     private var ready: Boolean = false
 
+    private data class Reply(val requestId: Long, val text: String)
+
     @Volatile
-    private var pendingText: String? = null
+    private var pending: Reply? = null
 
     @Volatile
     private var mediaPlayer: MediaPlayer? = null
-
-    private val utteranceSeq = AtomicLong(0L)
 
     /** Ensure the engine is initialized on the application context. */
     @Synchronized
@@ -49,11 +48,9 @@ object AssistantTtsShim {
                     ) {
                         Log.w(TAG, "default TTS locale unsupported; continuing without speech")
                         ready = false
-                        val hadPending = pendingText != null
-                        pendingText = null
-                        if (hadPending) {
-                            notifyTtsDone()
-                        }
+                        val failed = pending
+                        pending = null
+                        if (failed != null) notifyTtsDone(failed.requestId)
                         return@TextToSpeech
                     }
                     // Prefer an installed offline voice when available.
@@ -67,63 +64,63 @@ object AssistantTtsShim {
                     tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {}
                         override fun onDone(utteranceId: String?) {
-                            notifyTtsDone()
+                            utteranceId?.toLongOrNull()?.let { notifyTtsDone(it) }
                         }
                         @Deprecated("Deprecated in Java")
                         override fun onError(utteranceId: String?) {
-                            notifyTtsDone()
+                            utteranceId?.toLongOrNull()?.let { notifyTtsDone(it) }
                         }
                         override fun onError(utteranceId: String?, errorCode: Int) {
-                            notifyTtsDone()
+                            utteranceId?.toLongOrNull()?.let { notifyTtsDone(it) }
                         }
                     })
                 }
                 ready = true
-                val queued = pendingText
-                pendingText = null
-                if (!queued.isNullOrBlank()) {
+                val queued = pending
+                pending = null
+                if (queued != null) {
                     speakNow(queued)
                 }
             } else {
                 Log.w(TAG, "TTS initialization failed: status=$status")
                 ready = false
-                val hadPending = pendingText != null
-                pendingText = null
-                if (hadPending) {
-                    notifyTtsDone()
-                }
+                val failed = pending
+                pending = null
+                if (failed != null) notifyTtsDone(failed.requestId)
             }
         }
     }
 
-    private fun notifyTtsDone() {
-        MesaNative.nativeAssistantAudioState(0L, 0L, "tts_done", "")
+    private fun notifyTtsDone(requestId: Long) {
+        MesaNative.nativeAssistantAudioState(0L, requestId, "tts_done", "")
     }
 
     /** Speak one sanitized reply, replacing any currently queued utterance. */
-    fun speak(context: Context, text: String) {
+    fun speak(context: Context, requestId: Long, text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) {
-            notifyTtsDone()
+            notifyTtsDone(requestId)
             return
         }
+        val reply = Reply(requestId, trimmed)
         ensure(context)
         if (!ready) {
-            pendingText = trimmed
+            pending = reply
             return
         }
-        speakNow(trimmed)
+        speakNow(reply)
     }
 
-    private fun speakNow(text: String) {
+    private fun speakNow(reply: Reply) {
+        val (requestId, text) = reply
         val tts = engine ?: run {
-            notifyTtsDone()
+            notifyTtsDone(requestId)
             return
         }
-        val id = "mesa-tts-${utteranceSeq.incrementAndGet()}"
+        val id = requestId.toString()
         val status = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
         if (status != TextToSpeech.SUCCESS) {
-            notifyTtsDone()
+            notifyTtsDone(requestId)
         }
     }
 
@@ -132,11 +129,11 @@ object AssistantTtsShim {
      * sample rate, interrupting any prior utterance. Deletes the temp file
      * after playback finishes.
      */
-    fun playWavFile(path: String) {
+    fun playWavFile(requestId: Long, path: String) {
         stop()
         val file = File(path.trim())
         if (!file.isFile || file.length() == 0L) {
-            notifyTtsDone()
+            notifyTtsDone(requestId)
             return
         }
         try {
@@ -151,12 +148,12 @@ object AssistantTtsShim {
                 setOnCompletionListener { player ->
                     releasePlayer(player)
                     file.delete()
-                    notifyTtsDone()
+                    notifyTtsDone(requestId)
                 }
                 setOnErrorListener { player, _, _ ->
                     releasePlayer(player)
                     file.delete()
-                    notifyTtsDone()
+                    notifyTtsDone(requestId)
                     true
                 }
                 prepare()
@@ -166,7 +163,7 @@ object AssistantTtsShim {
         } catch (err: Exception) {
             Log.w(TAG, "neural WAV playback failed: ${err.javaClass.simpleName}")
             file.delete()
-            notifyTtsDone()
+            notifyTtsDone(requestId)
         }
     }
 
@@ -181,7 +178,7 @@ object AssistantTtsShim {
 
     /** Immediately interrupt any active or pending speech (Android TTS or WAV). */
     fun stop() {
-        pendingText = null
+        pending = null
         mediaPlayer?.let { player ->
             mediaPlayer = null
             try {
@@ -203,7 +200,7 @@ object AssistantTtsShim {
     /** Release the TTS engine on service destruction. */
     @Synchronized
     fun shutdown() {
-        pendingText = null
+        pending = null
         ready = false
         try {
             engine?.stop()

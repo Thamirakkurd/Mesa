@@ -4,6 +4,7 @@
 //! from Hugging Face or any HTTPS URL) paired with a shared `silero_vad.onnx`
 //! voice-activity detector under `<data_dir>/tinyasr/`.
 
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -36,9 +37,10 @@ const MAX_VAD_UNPACKED_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Bounded PCM chunk queue matching the Nemotron speech pipe.
 const QUEUE_CAPACITY: usize = 1600;
-/// 20 ms frames (~1.0 s) after TTS playback ends during which any trailing echo
-/// still inside TinyASR's streaming/EOU buffer stays marked as `Guard::Reading`.
-const READING_TAIL_FRAMES: usize = 50;
+/// The recognizer timestamps words in seconds of 16 kHz mono input.
+const SAMPLE_RATE: f64 = 16_000.0;
+/// Allow for sound still coming through the speaker after playback finishes.
+const ECHO_TAIL: f64 = 0.25;
 
 /// Metadata for a curated TinyASR preset pack.
 #[derive(Debug, Clone, Copy)]
@@ -1012,11 +1014,11 @@ fn run_worker(
         }
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(MicMsg::Frame { pcm, guard }) => {
-                guard_state.observe_frame(guard);
                 pcm16le_to_f32(&pcm, &mut samples);
                 if samples.is_empty() {
                     continue;
                 }
+                guard_state.observe_frame(guard, samples.len());
                 let events = session.push(&samples);
                 emit_events(&events, run_id, &mut guard_state, &send);
             }
@@ -1032,52 +1034,55 @@ fn run_worker(
     }
 }
 
-/// Tracks the highest [`Guard`] observed during an open TinyASR utterance so that
-/// TTS echo committed after `tts_done` (once EOU silence finishes) is still marked
-/// `over = true`, while real user speech after quiet silence is never suppressed.
+/// TinyASR can commit words seconds after playback ended, even without a
+/// partial. Match the words to the microphone samples that produced them.
 #[derive(Default)]
 struct UtteranceGuard {
+    samples: u64,
+    windows: VecDeque<(f64, f64, Guard)>,
     active: Guard,
-    latest: Guard,
-    reading_tail: usize,
     last_partial: String,
 }
 
 impl UtteranceGuard {
-    fn observe_frame(&mut self, guard: Guard) {
-        self.latest = guard;
-        if guard == Guard::Asking {
-            self.active = Guard::Asking;
+    fn observe_frame(&mut self, guard: Guard, count: usize) {
+        let start = self.samples as f64 / SAMPLE_RATE;
+        self.samples += count as u64;
+        if guard == Guard::None {
             return;
         }
-        if guard == Guard::Reading {
-            self.reading_tail = READING_TAIL_FRAMES;
-            self.active = self.active.max(Guard::Reading);
-            return;
+        let end = self.samples as f64 / SAMPLE_RATE;
+        if let Some((_, previous, kind)) = self.windows.back_mut() {
+            if *kind == guard && *previous >= start {
+                *previous = end;
+                return;
+            }
         }
-        if self.reading_tail > 0 {
-            self.reading_tail -= 1;
-            self.active = self.active.max(Guard::Reading);
-        } else if self.last_partial.is_empty() {
-            self.active = Guard::None;
+        // Only guarded spans are stored. No audio or transcript is retained.
+        if self.windows.len() == 32 {
+            self.windows.pop_front();
         }
+        self.windows.push_back((start, end, guard));
     }
 
-    fn current(&self) -> Guard {
-        self.active
-    }
-
-    fn on_commit(&mut self) -> Guard {
-        let committed = self.active;
-        self.last_partial.clear();
-        self.active = if self.latest == Guard::Asking {
-            Guard::Asking
-        } else if self.latest == Guard::Reading || self.reading_tail > 0 {
-            Guard::Reading
-        } else {
-            Guard::None
-        };
-        committed
+    fn during(&self, words: &[tinyasr::Word]) -> Guard {
+        self.windows
+            .iter()
+            .fold(self.active, |guard, &(start, end, kind)| {
+                let end = if kind == Guard::Reading {
+                    end + ECHO_TAIL
+                } else {
+                    end
+                };
+                if words
+                    .iter()
+                    .any(|word| f64::from(word.start) < end && f64::from(word.end) > start)
+                {
+                    guard.max(kind)
+                } else {
+                    guard
+                }
+            })
     }
 }
 
@@ -1094,7 +1099,8 @@ fn emit_events(
                 if text.is_empty() || text == guard_state.last_partial {
                     continue;
                 }
-                let guard = guard_state.current();
+                let guard = guard_state.during(open).max(guard_state.during(tail));
+                guard_state.active = guard;
                 if guard == Guard::Asking && !voice::is_spoken_stop(&text) {
                     continue;
                 }
@@ -1106,8 +1112,10 @@ fn emit_events(
                     over: guard == Guard::Reading,
                 });
             }
-            tinyasr::Event::Commit(words) | tinyasr::Event::Replace(words) => {
-                let guard = guard_state.on_commit();
+            tinyasr::Event::Commit(words) => {
+                let guard = guard_state.during(words);
+                guard_state.active = Guard::None;
+                guard_state.last_partial.clear();
                 let text = format_words(words);
                 if text.is_empty() {
                     continue;
@@ -1128,7 +1136,9 @@ fn emit_events(
                     text: format!("TinyASR · {code}"),
                 });
             }
-            tinyasr::Event::Eou { .. } => {}
+            // Replace reformats the entire committed transcript on finish.
+            // Replaying it would submit the same commands a second time.
+            tinyasr::Event::Replace(_) | tinyasr::Event::Eou { .. } => {}
         }
     }
 }
@@ -1360,29 +1370,59 @@ mod tests {
     }
 
     #[test]
-    fn utterance_guard_latches_reading_until_echo_commits() {
+    fn delayed_echo_uses_capture_time_even_without_a_partial() {
         let mut g = UtteranceGuard::default();
-        // TTS plays -> partial heard during playback.
-        g.observe_frame(Guard::Reading);
-        g.last_partial = "من ئێستا شاشەی".to_owned();
-        assert_eq!(g.current(), Guard::Reading);
+        g.observe_frame(Guard::Reading, 8_000);
+        g.observe_frame(Guard::Reading, 8_000);
+        g.observe_frame(Guard::None, 48_000);
+        let word = |start| tinyasr::Word {
+            start,
+            end: start + 0.2,
+            text: "Hello".into(),
+            join: false,
+        };
+        assert_eq!(g.during(&[word(0.2)]), Guard::Reading);
+        assert_eq!(g.during(&[word(1.1)]), Guard::Reading);
+        assert_eq!(g.during(&[word(1.5)]), Guard::None);
+        g.observe_frame(Guard::Asking, 16_000);
+        assert_eq!(g.during(&[word(0.9), word(4.1)]), Guard::Asking);
+    }
 
-        // TTS ends (`tts_done`) -> trailing silence frames arrive before EOU commit.
-        for _ in 0..80 {
-            g.observe_frame(Guard::None);
-        }
-        // Still latched because the open partial started during TTS.
-        assert_eq!(g.on_commit(), Guard::Reading);
-        // After commit with expired tail, next user speech is clean.
-        g.observe_frame(Guard::None);
-        assert_eq!(g.current(), Guard::None);
-
-        // If AEC completely silenced TTS (no partial), guard clears after tail expires.
-        g.observe_frame(Guard::Reading);
-        assert_eq!(g.current(), Guard::Reading);
-        for _ in 0..=READING_TAIL_FRAMES {
-            g.observe_frame(Guard::None);
-        }
-        assert_eq!(g.current(), Guard::None);
+    #[test]
+    fn a_partial_stays_guarded_and_the_final_transcript_is_never_replayed() {
+        let mut g = UtteranceGuard::default();
+        g.observe_frame(Guard::Reading, 16_000);
+        let word = |start| tinyasr::Word {
+            start,
+            end: start + 0.2,
+            text: "Hello".into(),
+            join: false,
+        };
+        let events = std::cell::RefCell::new(Vec::new());
+        let capture = |event| {
+            if let AssistantWorkerEvent::SpeechText { done, over, .. } = event {
+                events.borrow_mut().push((done, over));
+            }
+        };
+        let partial = tinyasr::Event::Partial {
+            open: vec![],
+            tail: vec![word(0.7)],
+        };
+        emit_events(&[partial], 1, &mut g, &capture);
+        g.observe_frame(Guard::None, 48_000);
+        emit_events(
+            &[
+                tinyasr::Event::Commit(vec![word(1.4)]),
+                tinyasr::Event::Commit(vec![word(2.5)]),
+                tinyasr::Event::Replace(vec![word(1.4), word(2.5)]),
+            ],
+            1,
+            &mut g,
+            &capture,
+        );
+        assert_eq!(
+            events.into_inner(),
+            [(false, true), (true, true), (true, false)]
+        );
     }
 }

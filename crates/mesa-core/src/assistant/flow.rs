@@ -87,7 +87,8 @@ impl Flow {
     pub fn complete(&mut self, heard: &str) -> Vec<String> {
         let words: Vec<&str> = heard.split_whitespace().collect();
         let mut commands = Vec::new();
-        if words.first().is_none_or(|word| is_one_of(word, &STEERS)) {
+        if words.first().is_none_or(|word| is_one_of(word, &STEERS)) || correction(&words).is_some()
+        {
             return commands;
         }
         while let Some((end, next)) = words.get(self.given..).and_then(first_command) {
@@ -119,50 +120,112 @@ pub fn continues(sentence: &str) -> Option<&str> {
     (rest.len() < whole.len() && !rest.is_empty()).then_some(rest)
 }
 
-/// The app in "open YouTube", when that is all that was said so far and `reply`, which the
-/// model gave to it, opens exactly this one. Opening it takes nothing away, so it need
-/// not wait for the end of the sentence.
-pub fn opens_now(heard: &str, reply: &str) -> Option<String> {
-    let words: Vec<String> = heard.split_whitespace().map(plain).collect();
-    let mut words = words
-        .iter()
-        .map(String::as_str)
-        .skip_while(|word| POLITE.contains(word));
-    if !matches!(words.next(), Some("open" | "launch")) {
-        return None;
+/// The words being taken back and those after the correction. Commas move around
+/// between speech previews and the final transcript.
+fn correction<'a>(words: &'a [&'a str]) -> Option<(&'a [&'a str], &'a [&'a str])> {
+    let at = words.iter().enumerate().position(|(i, word)| {
+        is_one_of(word, &["no", "actually", "sorry"])
+            || (is_one_of(word, &["i"])
+                && words
+                    .get(i + 1)
+                    .is_some_and(|w| is_one_of(w, &["mean", "meant"])))
+    })?;
+    let (prior, mut rest) = words.split_at(at);
+    while rest
+        .first()
+        .is_some_and(|word| is_one_of(word, &["no", "actually", "sorry"]))
+    {
+        rest = &rest[1..];
     }
-    let letters = |text: &str| -> String {
-        let letters = text.chars().filter(|c| c.is_alphanumeric());
-        letters.flat_map(char::to_lowercase).collect()
-    };
-    let said: String = words
-        .filter(|word| !["the", "my", "app", "please"].contains(word))
-        .map(letters)
-        .collect();
-    let app = reply.trim().lines().next()?.strip_prefix("open ")?.trim();
-    (!said.is_empty() && letters(app) == said).then(|| app.to_owned())
+    if let [i, mean, after @ ..] = rest {
+        if is_one_of(i, &["i"]) && is_one_of(mean, &["mean", "meant"]) {
+            rest = after;
+        }
+    }
+    if rest
+        .last()
+        .is_some_and(|word| is_one_of(word, &["instead"]))
+    {
+        rest = &rest[..rest.len() - 1];
+    }
+    Some((prior, rest))
 }
 
-/// Whether `task` begins with what was already `done` early, and then ends or goes on to
-/// something else. "Open YouTube Music" does not begin with "open YouTube".
-pub fn begins_with(task: &str, done: &str) -> bool {
-    let done: Vec<String> = done.split_whitespace().map(plain).collect();
-    let task: Vec<&str> = task.split_whitespace().collect();
-    if done.is_empty() || task.len() < done.len() {
-        return false;
+/// A short, single name. Never turn quoted speech or a sequence of steps
+/// into a different command.
+fn name(words: &[&str]) -> bool {
+    (1..=4).contains(&words.len())
+        && words.iter().all(|word| {
+            let word = word.trim_end_matches([',', '.', '!', '?', '…']);
+            !word.is_empty()
+                && word
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '\'' | '’'))
+                && !is_one_of(
+                    word,
+                    &["and", "then", "or", "but", "not", "don't", "never", "no"],
+                )
+                && !is_one_of(word, &STARTS)
+                && !is_one_of(word, &DICTATES)
+        })
+}
+
+/// Resolve only a clearly corrected app launch or the subject of a factual
+/// question. Leave ambiguous requests and dictation intact for the planner.
+pub fn revised(heard: &str, earlier: &str) -> Option<String> {
+    let words: Vec<_> = heard.split_whitespace().collect();
+    let (before, after) = correction(&words)?;
+    let previous;
+    let prior = if before.is_empty() {
+        previous = earlier
+            .split(['?', '!'])
+            .next()?
+            .split_whitespace()
+            .collect::<Vec<_>>();
+        previous.as_slice()
+    } else {
+        before
+    };
+    let opening = |word: &str| is_one_of(word, &["open", "launch"]);
+    let [verb, target @ ..] = prior else {
+        return None;
+    };
+    if opening(verb) && name(target) {
+        if let [new, app @ ..] = after {
+            if opening(new) && name(app) {
+                return Some(after.join(" "));
+            }
+        }
+        // A bare "no" might describe the app, as in "open a browser, no ads".
+        if name(after)
+            && words
+                .iter()
+                .any(|word| is_one_of(word, &["mean", "meant", "instead"]))
+        {
+            return Some(format!("{verb} {}", after.join(" ")));
+        }
     }
-    let (start, after) = task.split_at(done.len());
-    let same = start
+    if !is_one_of(
+        verb,
+        &["what", "what's", "who", "who's", "where", "where's"],
+    ) || !name(after)
+        || !words.iter().any(|word| is_one_of(word, &["mean", "meant"]))
+    {
+        return None;
+    }
+    let end = prior
         .iter()
-        .zip(&done)
-        .all(|(word, done)| plain(word) == *done);
-    let ended = start
-        .last()
-        .is_some_and(|word| word.ends_with([',', '.', ';']));
-    same && (ended
-        || after
-            .first()
-            .is_none_or(|word| is_one_of(word, &["and", "then"])))
+        .position(|word| is_one_of(word, &["of", "in", "for"]))?
+        + 1;
+    let (prefix, subject) = prior.split_at(end);
+    if !name(subject) || prefix.iter().any(|word| is_one_of(word, &DICTATES)) {
+        return None;
+    }
+    Some(format!(
+        "{} {}?",
+        prefix.join(" "),
+        join(after).trim_end_matches(['?', '!'])
+    ))
 }
 
 fn plain(word: &str) -> String {
@@ -249,6 +312,56 @@ mod tests {
     }
 
     #[test]
+    fn a_change_of_mind_is_one_wish() {
+        for (heard, goal) in [
+            ("Open calculator, no open clock instead.", "open clock"),
+            ("Open Maps, no, open Music instead.", "open Music"),
+            ("Open Maps. Actually, launch Clock.", "launch Clock."),
+            (
+                "Open Calendar sorry I meant Google Maps.",
+                "Open Google Maps.",
+            ),
+            (
+                "What's the capital of Italy? I mean France.",
+                "What's the capital of France?",
+            ),
+        ] {
+            assert!(speak(heard).0.is_empty(), "{heard}");
+            assert_eq!(revised(heard, "").as_deref(), Some(goal), "{heard}");
+        }
+        assert_eq!(
+            revised(
+                "No, I mean France.",
+                "What's the capital of Italy? Sorry, I'm in France."
+            )
+            .as_deref(),
+            Some("What's the capital of France?")
+        );
+        assert_eq!(
+            revised("I meant Maps.", "Open Clock.").as_deref(),
+            Some("Open Maps.")
+        );
+    }
+
+    #[test]
+    fn ordinary_requests_are_not_corrections() {
+        for heard in [
+            "Open Calendar and then open Clock.",
+            "Tell Jo to open Maps, no, open Clock instead.",
+            "Type no open Clock instead.",
+            "Open Maps and type no open Clock instead.",
+            "Open Maps, no ads.",
+            "Open Maps, no, don't open Clock.",
+            "Open Maps, actually, delete it.",
+            "Open Maps, no, open.",
+            "What does 'I mean' mean?",
+            "I'm in France.",
+        ] {
+            assert_eq!(revised(heard, "Open Notes"), None, "{heard}");
+        }
+    }
+
+    #[test]
     fn a_command_is_passed_on_as_soon_as_the_next_one_begins() {
         let mut flow = Flow::default();
         assert!(flow.complete("Open YouTube").is_empty());
@@ -280,48 +393,6 @@ mod tests {
         assert_eq!(continues("and then go back"), Some("go back"));
         for sentence in ["Search for cats and dogs", "and", "Android settings", ""] {
             assert_eq!(continues(sentence), None, "{sentence}");
-        }
-    }
-
-    #[test]
-    fn an_app_opens_before_the_sentence_is_over() {
-        let app = |heard: &str, reply: &str| opens_now(heard, reply);
-        assert_eq!(
-            app("Open YouTube", "open youtube").as_deref(),
-            Some("youtube")
-        );
-        let reply = "open YouTube\ndone \"YouTube is open.\"";
-        assert_eq!(
-            app("please open YouTube.", reply).as_deref(),
-            Some("YouTube")
-        );
-        assert_eq!(
-            app("Open the clock app", "open clock").as_deref(),
-            Some("clock")
-        );
-        for (heard, reply) in [
-            ("Open You", "open youtube"),
-            ("Open YouTube and", "open youtube"),
-            ("Open YouTube Music", "open youtube"),
-            ("Open the second video", "tap \"Earth Song\""),
-            ("Play YouTube", "open youtube"),
-            ("Open", "open youtube"),
-        ] {
-            assert_eq!(app(heard, reply), None, "{heard}");
-        }
-    }
-
-    #[test]
-    fn what_was_opened_early_counts_only_for_the_same_app() {
-        for task in [
-            "Open YouTube.",
-            "open youtube and search for cats",
-            "Open YouTube, search for cats",
-        ] {
-            assert!(begins_with(task, "Open YouTube"), "{task}");
-        }
-        for task in ["Open YouTube Music", "Open", "Close YouTube", ""] {
-            assert!(!begins_with(task, "Open YouTube"), "{task}");
         }
     }
 

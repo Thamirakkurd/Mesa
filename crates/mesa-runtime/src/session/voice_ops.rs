@@ -983,7 +983,7 @@ impl Session {
             "Hello! I am Mesa, ready to help you hands-free."
         }
         .to_owned();
-        self.spawn_neural_tts_speak(voice, text);
+        self.spawn_neural_tts_speak(0, voice, text);
     }
 
     /// Pre-warm the persistent Vekol Kurdish TTS worker ahead of the first spoken reply.
@@ -1005,12 +1005,12 @@ impl Session {
 
     /// Synthesize text via Neural TTS (warm Vekol worker or `sherpa-onnx` in vroot)
     /// and deliver the WAV path to `AssistantTtsShim.playWavFile`. Falls back to Android TTS on error.
-    pub(super) fn spawn_neural_tts_speak(&self, voice_id: String, text: String) {
+    pub(super) fn spawn_neural_tts_speak(&self, request_id: u64, voice_id: String, text: String) {
         let Some(launcher) = self.shared.launcher() else {
             let _ = self
                 .shared
                 .transport
-                .host_request("assistant_tts_speak", &text);
+                .host_request("assistant_tts_speak", &format!("{request_id}\t{text}"));
             return;
         };
         static NEXT_TTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1042,6 +1042,7 @@ impl Session {
                         .flatten();
                         if let Some(path) = written {
                             let _ = tx.send(AuxEvent::TtsWavReady {
+                                request_id,
                                 result: Ok(path),
                                 fallback_text,
                             });
@@ -1057,6 +1058,7 @@ impl Session {
                 Ok(s) => s,
                 Err(err) => {
                     let _ = tx.send(AuxEvent::TtsWavReady {
+                        request_id,
                         result: Err(err),
                         fallback_text,
                     });
@@ -1070,6 +1072,7 @@ impl Session {
                 });
             if !ok {
                 let _ = tx.send(AuxEvent::TtsWavReady {
+                    request_id,
                     result: Err("Neural TTS synthesis failed".to_owned()),
                     fallback_text,
                 });
@@ -1095,6 +1098,7 @@ impl Session {
             .flatten();
             let result = copied.ok_or_else(|| "Could not stage Neural TTS WAV".to_owned());
             let _ = tx.send(AuxEvent::TtsWavReady {
+                request_id,
                 result,
                 fallback_text,
             });
@@ -1103,11 +1107,18 @@ impl Session {
 
     pub(super) async fn on_tts_wav_ready(
         &mut self,
+        request_id: u64,
         result: Result<std::path::PathBuf, String>,
         fallback_text: String,
     ) {
-        if !self.assistant.tts_speaking && fallback_text == self.assistant.said {
-            // The user has begun to talk before the voice was ready.
+        let current = if request_id == 0 {
+            // A settings preview must not interrupt an Assistant reply.
+            !self.assistant.tts_speaking
+        } else {
+            self.assistant.tts_speaking && request_id == self.assistant.tts_request
+        };
+        if !current {
+            // Synthesis finished after the user interrupted or another reply began.
             if let Ok(path) = result {
                 let _ = std::fs::remove_file(path);
             }
@@ -1115,17 +1126,17 @@ impl Session {
         }
         match result {
             Ok(path) => {
-                let _ = self
-                    .shared
-                    .transport
-                    .host_request("assistant_tts_play_wav", &path.to_string_lossy());
+                let _ = self.shared.transport.host_request(
+                    "assistant_tts_play_wav",
+                    &format!("{request_id}\t{}", path.display()),
+                );
             }
             Err(err) => {
                 log::warn!("neural TTS fallback to Android TTS: {err}");
-                let _ = self
-                    .shared
-                    .transport
-                    .host_request("assistant_tts_speak", &fallback_text);
+                let _ = self.shared.transport.host_request(
+                    "assistant_tts_speak",
+                    &format!("{request_id}\t{fallback_text}"),
+                );
             }
         }
     }

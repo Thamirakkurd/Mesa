@@ -194,12 +194,17 @@ async fn close_tip(
     }
 }
 
-/// The number in "tap 7", "number seven" or just "7".
-fn spoken_number(task: &str) -> Option<u32> {
+fn integer(word: &str) -> Option<u32> {
     const NAMES: [&str; 13] = [
         "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
         "eleven", "twelve",
     ];
+    let named = NAMES.iter().position(|name| *name == word);
+    word.parse().ok().or(named.map(|index| index as u32))
+}
+
+/// The number in "tap 7", "number seven" or just "7".
+fn spoken_number(task: &str) -> Option<u32> {
     let task = task.to_lowercase();
     let mut words = task
         .split(|c: char| !c.is_alphanumeric())
@@ -211,8 +216,35 @@ fn spoken_number(task: &str) -> Option<u32> {
     if words.next().is_some() {
         return None;
     }
-    let named = NAMES.iter().position(|name| *name == word);
-    word.parse().ok().or(named.map(|index| index as u32))
+    integer(word)
+}
+
+/// A calculation is not a number to find on screen. Only answer a complete,
+/// unambiguous two-operand question here, never text embedded in another task.
+fn calculation(task: &str) -> Option<String> {
+    let task = task.trim_end_matches(['?', '.', '!']).to_ascii_lowercase();
+    let question = ["what is ", "what's ", "what’s ", "how much is "]
+        .into_iter()
+        .find_map(|prefix| task.strip_prefix(prefix))?;
+    let expr = question
+        .replace(" plus ", "+")
+        .replace(" minus ", "-")
+        .replace(" times ", "*")
+        .replace(" divided by ", "/");
+    let at = expr.find(['+', '-', '*', '×', '/', '÷'])?;
+    let (left, rest) = expr.split_at(at);
+    let mut rest = rest.chars();
+    let op = rest.next()?;
+    let a = i64::from(integer(left.trim())?);
+    let b = i64::from(integer(rest.as_str().trim())?);
+    let result = match op {
+        '+' => a + b,
+        '-' => a - b,
+        '*' | '×' => a.checked_mul(b)?,
+        '/' | '÷' if b != 0 && a % b == 0 => a / b,
+        _ => return None,
+    };
+    Some(result.to_string())
 }
 
 /// Why a task ended.
@@ -286,11 +318,11 @@ impl Run {
         state: &mut PlannerState,
         on_event: &mut (dyn FnMut(PlannerEvent) + Send),
     ) -> End {
-        if let Some(step) = state.take_early(&self.task) {
-            self.actions.push(format!("Ran {step}."));
-            if compact::was_everything(&self.task, &step) {
-                state.record_exchange(&self.task, &step);
-                return End::Done;
+        if state.on_phone() && !ctx.cancel.is_cancelled() {
+            if let Some(answer) = calculation(&self.task) {
+                state.record_exchange(&self.task, &answer);
+                on_event(PlannerEvent::Reply(answer));
+                return End::Answered;
             }
         }
         for turn in 1..=max_turns(ctx.mode) {

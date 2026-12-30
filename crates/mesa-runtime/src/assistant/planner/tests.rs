@@ -1195,6 +1195,24 @@ fn on_phone() -> PlannerState {
     })
 }
 
+#[tokio::test]
+async fn arithmetic_answers_do_not_send_the_phone_looking_for_a_number() {
+    let phone = ScriptedPhone::new([(OWN_SHEET, vec![])]);
+    let model = MockModel::new(["open notes"]);
+    for (task, answer) in [
+        ("What's 7+5?", "12"),
+        ("What is seven plus five?", "12"),
+        ("What is 13 minus 20?", "-7"),
+        ("How much is 8 × 4?", "32"),
+        ("What is 70 divided by ten?", "7"),
+    ] {
+        let (_, events) = run_on(&phone, &model, &mut on_phone(), task).await;
+        assert_eq!(events, [PlannerEvent::Reply(answer.into())], "{task}");
+    }
+    assert!(model.prompts.lock().unwrap().is_empty());
+    assert!(phone.executed.lock().unwrap().is_empty());
+}
+
 /// "Scroll down a little bit" once went on for 25 seconds: a model that is asked whether
 /// something is left to scroll finds that there always is.
 #[tokio::test]
@@ -2379,32 +2397,15 @@ async fn a_prepared_reply_saves_the_first_model_call() {
     assert!(asked[2].user.ends_with("press next and then go back"));
 }
 
-/// "Open YouTube and search for ...": the app opens while the user goes on speaking, and
-/// not a second time when the sentence is over.
+/// A pause before a correction is enough time to plan, never to launch the first app.
 #[tokio::test]
-async fn an_app_opens_while_the_user_is_still_speaking() {
-    let mut field = node(1, "EditText", "Search");
-    field.focused = true;
-    let screens = || {
-        [
-            ("com.launcher/.Home", vec![node(1, "Button", "Phone")]),
-            ("com.shop/.Main", vec![field.clone()]),
-        ]
-    };
-    for (task, questions, steps) in [
-        ("Open shop.", 0, 1),
-        ("Open shop and search for shoes", 1, 3),
-        ("Open shop manager", 1, 2),
+async fn a_prepared_launch_waits_for_the_final_app() {
+    for (task, expected, calls) in [
+        ("Open calculator.", "open calculator", 1),
+        ("Open clock.", "open clock", 2),
     ] {
-        let phone = ScriptedPhone::new(screens());
-        let replies = [
-            "open shop",
-            match steps {
-                3 => "search \"shoes\"",
-                _ => "open shop manager",
-            },
-        ];
-        let model = MockModel::new(replies);
+        let phone = ScriptedPhone::new([("com.launcher/.Home", vec![node(1, "Button", "Phone")])]);
+        let model = MockModel::new(["open calculator", "open clock"]);
         let mut state = on_phone();
         let idle = Idle {
             mode: AssistantMode::Act,
@@ -2412,32 +2413,12 @@ async fn an_app_opens_while_the_user_is_still_speaking() {
             model: &model,
             size: (1080, 2400),
         };
-        state.think_ahead(&idle, "Open shop").await;
-        state.open_early(&idle, "Open shop").await;
-        assert_eq!(*phone.executed.lock().unwrap(), ["open shop"]);
+        state.think_ahead(&idle, "Open calculator").await;
+        assert!(phone.executed.lock().unwrap().is_empty());
         run_on(&phone, &model, &mut state, task).await;
-        let executed = phone.executed.lock().unwrap().clone();
-        assert!(executed.len() >= steps, "{task}: {executed:?}");
-        assert!(!executed[1..].contains(&"open shop".to_owned()), "{task}");
-        assert!(model.prompts.lock().unwrap().len() > questions, "{task}");
-        if questions == 0 {
-            assert_eq!(model.prompts.lock().unwrap().len(), 1, "nothing to ask");
-        }
+        assert_eq!(*phone.executed.lock().unwrap(), [expected]);
+        assert_eq!(model.prompts.lock().unwrap().len(), calls);
     }
-
-    // Only an app may open early. A press waits for the whole sentence.
-    let phone = ScriptedPhone::new(screens());
-    let model = MockModel::new(["tap \"Phone\""]);
-    let mut state = on_phone();
-    let idle = Idle {
-        mode: AssistantMode::Act,
-        device: &phone,
-        model: &model,
-        size: (1080, 2400),
-    };
-    state.think_ahead(&idle, "Open phone").await;
-    state.open_early(&idle, "Open phone").await;
-    assert!(phone.executed.lock().unwrap().is_empty());
 }
 
 /// The middle of an alarm that is folded out belongs to a row inside it.

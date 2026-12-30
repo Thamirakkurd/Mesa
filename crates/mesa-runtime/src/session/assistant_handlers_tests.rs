@@ -1440,7 +1440,12 @@ async fn continuous_voice_resumes_listening_after_task_and_after_tts_done() {
     assert!(!session.assistant.is_recording());
 
     session
-        .on_assistant_audio_state(run_id, 2, "tts_done".to_owned(), String::new())
+        .on_assistant_audio_state(
+            run_id,
+            session.assistant.tts_request,
+            "tts_done".to_owned(),
+            String::new(),
+        )
         .await;
     assert!(!session.assistant.tts_speaking);
     assert_eq!(session.assistant.status.label, "Listening");
@@ -1553,6 +1558,152 @@ async fn the_user_may_talk_over_an_answer() {
     session.read_aloud(run_id, answer.to_owned());
     session.send_assistant_text("Open Maps".to_owned()).await;
     assert!(!session.assistant.tts_speaking);
+}
+
+#[tokio::test]
+async fn late_audio_cannot_replace_or_finish_the_current_reply() {
+    use crate::assistant::AssistantWorkerEvent;
+    use mesa_proto::{AssistantBackendKind, AssistantMode};
+
+    let (mut session, transport, dir) = live_rig();
+    session
+        .assistant
+        .begin(AssistantMode::Act, AssistantBackendKind::Planner);
+    let run_id = session.assistant.active_run_id();
+    let answer = "The task is finished.";
+    session.read_aloud(run_id, answer.to_owned());
+    let old = session.assistant.tts_request;
+    session.hush();
+    session.read_aloud(run_id, answer.to_owned());
+    let current = session.assistant.tts_request;
+    assert_ne!(old, current);
+    let requests = transport.host_requests();
+    let path = dir.path().join("old.wav");
+    std::fs::write(&path, b"stale").unwrap();
+    session
+        .on_tts_wav_ready(old, Ok(path.clone()), answer.into())
+        .await;
+    assert!(!path.exists());
+    session
+        .on_tts_wav_ready(old, Err("late".into()), answer.into())
+        .await;
+    assert_eq!(transport.host_requests(), requests);
+    session
+        .on_assistant_audio_state(0, old, "tts_done".into(), String::new())
+        .await;
+    session
+        .on_assistant_worker_event(AssistantWorkerEvent::TtsTimeout {
+            run_id,
+            request_id: old,
+        })
+        .await;
+    assert!(session.assistant.tts_speaking);
+    session
+        .on_tts_wav_ready(current, Err("fallback".into()), answer.into())
+        .await;
+    assert_eq!(
+        transport.host_requests().last(),
+        Some(&("assistant_tts_speak".into(), format!("{current}\t{answer}")))
+    );
+    session
+        .on_assistant_audio_state(0, current, "tts_done".into(), String::new())
+        .await;
+    assert!(!session.assistant.tts_speaking);
+}
+
+#[tokio::test]
+async fn a_spoken_correction_only_dispatches_and_remembers_the_final_goal() {
+    use crate::assistant::AssistantWorkerEvent;
+    use mesa_proto::{AssistantBackendKind, AssistantMode};
+
+    let (mut session, _outbound, _dir) = live_rig_with_outbound();
+    session
+        .assistant
+        .begin(AssistantMode::Act, AssistantBackendKind::Planner);
+    let mut tasks = session.assistant.attach_task_channel().unwrap();
+    session.assistant.settings.backend = AssistantBackendKind::Planner;
+    session.assistant.settings.mode = AssistantMode::Act;
+    session.assistant.voice_continuous = true;
+    let run_id = session.assistant.active_run_id();
+    let heard = |text: &str, done| AssistantWorkerEvent::SpeechText {
+        run_id,
+        text: text.to_owned(),
+        done,
+        over: false,
+    };
+    let actual = "Open calculator, no open clock instead.";
+    for partial in ["Open calculator", "Open calculator, no, open clock"] {
+        session
+            .on_assistant_worker_event(heard(partial, false))
+            .await;
+        assert!(tasks.try_recv().is_err());
+    }
+    session.on_assistant_worker_event(heard(actual, true)).await;
+    let launch = tasks.try_recv().unwrap();
+    assert_eq!(launch.0, "open clock");
+    assert_eq!(session.assistant.last_task, "open clock");
+    assert_eq!(
+        session.assistant.recent_entries().last().unwrap().text,
+        actual
+    );
+    assert!(tasks.try_recv().is_err());
+    session
+        .on_assistant_worker_event(heard("I meant Maps.", true))
+        .await;
+    assert!(launch.1.is_cancelled());
+    assert_eq!(tasks.try_recv().unwrap().0, "open Maps.");
+    assert!(tasks.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn spoken_stop_during_a_reply_leaves_the_mic_and_pilot_running() {
+    use crate::assistant::AssistantWorkerEvent;
+    use crate::session::assistant_ops::AssistantLifecycleState;
+    use mesa_proto::{AssistantBackendKind, AssistantMode};
+
+    let (mut session, _outbound, _dir) = live_rig_with_outbound();
+    let pilot = session.shared.pilot();
+    let call = pilot.begin_call();
+    session
+        .assistant
+        .begin(AssistantMode::Act, AssistantBackendKind::Planner);
+    let mut tasks = session.assistant.attach_task_channel().unwrap();
+    session.assistant.settings.backend = AssistantBackendKind::Planner;
+    session.assistant.voice_continuous = true;
+    let run_id = session.assistant.active_run_id();
+    let heard = |done, over| AssistantWorkerEvent::SpeechText {
+        run_id,
+        text: "Stop.".into(),
+        done,
+        over,
+    };
+    session.read_aloud(run_id, "Water evaporates and rises.".into());
+    session
+        .assistant
+        .transition(AssistantLifecycleState::Speaking, None, None);
+    let task = session
+        .assistant
+        .active_run
+        .as_ref()
+        .unwrap()
+        .playback
+        .epoch
+        .clone();
+    session.on_assistant_worker_event(heard(false, true)).await;
+    assert!(!session.assistant.tts_speaking);
+    session.on_assistant_worker_event(heard(true, true)).await;
+    assert!(task.is_cancelled());
+    assert!(tasks.try_recv().is_err());
+    assert!(session.assistant.is_running());
+    assert_eq!(session.assistant.status.label, "Listening");
+    assert!(!call.is_cancelled());
+
+    // An idle stop can still end Assistant. Only Pilot's own Stop cancels the call.
+    session.on_assistant_worker_event(heard(true, false)).await;
+    assert!(!session.assistant.is_running());
+    assert!(!call.is_cancelled());
+    session.apply_user_stop().await;
+    assert!(call.is_cancelled());
 }
 
 /// Banks are locked until the user says otherwise, and any other app only if they say so.

@@ -725,6 +725,7 @@ pub(crate) enum AuxEvent {
     TtsDeleted(Result<String, String>),
     /// Finished Neural TTS WAV synthesis ready for host playback.
     TtsWavReady {
+        request_id: u64,
         result: Result<std::path::PathBuf, String>,
         fallback_text: String,
     },

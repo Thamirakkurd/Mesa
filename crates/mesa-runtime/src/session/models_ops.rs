@@ -267,10 +267,12 @@ impl Session {
                 self.on_tts_deleted(result).await;
             }
             AuxEvent::TtsWavReady {
+                request_id,
                 result,
                 fallback_text,
             } => {
-                self.on_tts_wav_ready(result, fallback_text).await;
+                self.on_tts_wav_ready(request_id, result, fallback_text)
+                    .await;
             }
             AuxEvent::VoiceTranscribed(result) => {
                 self.on_voice_transcribed(result).await;

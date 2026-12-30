@@ -170,16 +170,21 @@ impl super::Session {
     /// Say `text` with the voice the user has chosen, until somebody talks over it.
     pub(super) fn read_aloud(&mut self, run_id: u64, text: String) {
         let spoken_letters = text.chars().count() as u64;
+        if self.assistant.tts_speaking {
+            self.hush();
+        }
+        let request_id = self.assistant.tts_request.wrapping_add(1).max(1);
+        self.assistant.tts_request = request_id;
         self.assistant.tts_speaking = true;
         self.assistant.said.clone_from(&text);
         if self.voice.tts_engine == "neural" && self.voice.tts_neural_available {
             let voice = self.voice.tts_voice.clone();
-            self.spawn_neural_tts_speak(voice, text);
+            self.spawn_neural_tts_speak(request_id, voice, text);
         } else {
             let _ = self
                 .shared
                 .transport
-                .host_request("assistant_tts_speak", &text);
+                .host_request("assistant_tts_speak", &format!("{request_id}\t{text}"));
         }
         // If Android never reports the end of it, Mesa listens again after the time it
         // must have taken.
@@ -197,7 +202,7 @@ impl super::Session {
                 () = cancel.cancelled() => {}
                 () = tokio::time::sleep(limit) => {
                     let _ = worker_tx
-                        .send(AssistantWorkerEvent::TtsTimeout { run_id })
+                        .send(AssistantWorkerEvent::TtsTimeout { run_id, request_id })
                         .await;
                 }
             }
@@ -377,8 +382,8 @@ impl super::Session {
                     true => self.talked_over(text).await,
                     false => text,
                 };
-                // A partial can only update the preview and pre-capture the screen.
-                // It can never authorize a tap before endpointing completes.
+                // Preview the unfinished words. Only complete commands in a chain
+                // can be dispatched before the end of the utterance.
                 self.tell_dock("user", if done { "" } else { &text }, false);
                 self.emit(DaemonBody::AssistantTranscript {
                     role: "user".into(),
@@ -403,20 +408,25 @@ impl super::Session {
                     run.playback.speech.send_replace(String::new());
                 }
                 let rest = self.assistant.flow.rest(&text);
+                use crate::assistant::control::Control::{Halt, Stop};
+                let stopping = matches!(crate::assistant::control::parse(&text), Some(Stop | Halt));
+                // A partial may already have silenced the reply and put us back
+                // in Listening. The final "stop" still refers to that reply.
+                if over && stopping {
+                    self.assistant.sentence = None;
+                    self.cancel_assistant_task().await;
+                    return;
+                }
                 if let Some(sentence) = self.assistant.sentence.take() {
                     self.finish_sentence(sentence, text, rest).await;
                     return;
                 }
                 if !crate::assistant::voice::is_filler(&text) {
-                    let steering = crate::assistant::control::parse(&text);
-                    if self.assistant.pending_confirm.is_some() {
-                        // Nobody approves anything with the voice.
-                        use crate::assistant::control::Control::{Halt, Stop};
-                        if !matches!(steering, Some(Stop | Halt)) {
-                            return;
-                        }
+                    // Nobody approves anything with the voice.
+                    if self.assistant.pending_confirm.is_some() && !stopping {
+                        return;
                     }
-                    self.send_assistant_text(text).await;
+                    self.submit_assistant_text(text, true).await;
                 }
             }
             AssistantWorkerEvent::Initialized { .. } => {
@@ -595,9 +605,9 @@ impl super::Session {
             AssistantWorkerEvent::VoiceTranscribed { text, .. } => {
                 let planner = self.assistant.settings.backend == AssistantBackendKind::Planner;
                 if mesa_core::assistant::safety::is_spoken_stop(&text) && !planner {
-                    self.apply_user_stop().await;
+                    self.stop_assistant().await;
                 } else {
-                    self.send_assistant_text(text).await;
+                    self.submit_assistant_text(text, true).await;
                 }
             }
             AssistantWorkerEvent::VoiceFailed { reason, .. } => {
@@ -625,8 +635,8 @@ impl super::Session {
                     self.report_voice_error(&reason).await;
                 }
             }
-            AssistantWorkerEvent::TtsTimeout { .. } => {
-                if self.assistant.tts_speaking {
+            AssistantWorkerEvent::TtsTimeout { request_id, .. } => {
+                if self.assistant.tts_speaking && request_id == self.assistant.tts_request {
                     self.assistant.tts_speaking = false;
                     if self.assistant.voice_continuous
                         && matches!(
@@ -1125,7 +1135,8 @@ impl super::Session {
         }
         match command {
             Control::Stop if self.assistant.is_idle() => {
-                self.apply_user_stop().await;
+                // A word addressed to Assistant doesn't stop a separate Pilot run.
+                self.stop_assistant().await;
                 return true;
             }
             Control::Halt if self.assistant.is_idle() => {
@@ -1251,6 +1262,10 @@ impl super::Session {
     }
 
     pub(super) async fn send_assistant_text(&mut self, text: String) {
+        self.submit_assistant_text(text, false).await;
+    }
+
+    async fn submit_assistant_text(&mut self, text: String, spoken: bool) {
         let text = text.trim().to_owned();
         if text.is_empty() {
             return;
@@ -1277,7 +1292,7 @@ impl super::Session {
                 .is_some_and(|r| *r.playback.paused.borrow())
         {
             if self.leave_paused_task(&text) {
-                return Box::pin(self.send_assistant_text(text)).await;
+                return Box::pin(self.submit_assistant_text(text, spoken)).await;
             }
             self.rearm_legacy_voice();
             self.emit_assistant_transcript(
@@ -1315,9 +1330,19 @@ impl super::Session {
             }
             return;
         }
+        // Keep the transcript verbatim, but never give a superseded app name
+        // to workflow matching, the planner, or a later "remember this".
+        let revised = if planner && spoken {
+            flow::revised(&text, &self.assistant.last_task)
+        } else {
+            None
+        };
         // 2. Match saved procedural workflows before hitting any LLM.
-        if let Some(wf) =
-            mesa_core::assistant::match_workflow(&text, &self.assistant.workflows).cloned()
+        if let Some(wf) = mesa_core::assistant::match_workflow(
+            revised.as_deref().unwrap_or(&text),
+            &self.assistant.workflows,
+        )
+        .cloned()
         {
             self.emit_assistant_transcript("user", text.clone(), true)
                 .await;
@@ -1344,21 +1369,25 @@ impl super::Session {
             }
         }
         let redirect_text = replacement.unwrap_or(&text);
-        let task = if (replacement.is_some() || barge_in) && !self.assistant.last_task.is_empty() {
+        let goal = revised.as_deref().unwrap_or(&text);
+        let task = if revised.is_none()
+            && (replacement.is_some() || barge_in)
+            && !self.assistant.last_task.is_empty()
+        {
             let earlier: String = self.assistant.last_task.chars().take(400).collect();
             // The new wish comes first: small models follow what they read first.
             format!("{redirect_text}{REPLACES}{earlier}")
         } else {
-            text.clone()
+            goal.to_owned()
         };
         // Track the user request so an explicit later "remember this workflow"
         // captures a clean semantic step trace (never auto-saved).
-        self.assistant.last_task = text.clone();
+        self.assistant.last_task = goal.to_owned();
         self.assistant.last_trace.clear();
         self.assistant
             .last_trace
             .push(mesa_core::assistant::RecordedStep::Goal {
-                summary: text.clone(),
+                summary: goal.to_owned(),
             });
         self.emit(DaemonBody::AssistantWorkflowSaveable(
             !self.assistant.last_trace.is_empty(),
@@ -1378,7 +1407,7 @@ impl super::Session {
                 self.assistant.settings.mode,
                 self.assistant.settings.backend,
             );
-            self.start_assistant(mode, backend, text).await;
+            self.start_assistant(mode, backend, goal.to_owned()).await;
             return;
         }
         let task = self.with_marked_words(task);

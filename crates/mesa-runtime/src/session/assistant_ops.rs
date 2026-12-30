@@ -224,6 +224,9 @@ pub struct AssistantActor {
     pub sentence: Option<Sentence>,
     /// Mesa is reading a reply aloud, until `tts_done` (or a timeout).
     pub tts_speaking: bool,
+    /// Identifies this reply across synthesis, Android playback and timeouts.
+    /// Never reset between runs. Zero belongs to voice previews.
+    pub tts_request: u64,
     /// What it has read last. The microphone may have heard it, too.
     pub said: String,
     /// Ends as soon as something else is drawn.
@@ -276,6 +279,7 @@ impl Default for AssistantActor {
             flow: mesa_core::assistant::flow::Flow::default(),
             sentence: None,
             tts_speaking: false,
+            tts_request: 0,
             said: String::new(),
             drawn: CancellationToken::new(),
             phone_apps: std::collections::BTreeMap::new(),

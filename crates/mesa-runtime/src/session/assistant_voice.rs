@@ -16,7 +16,7 @@ impl super::Session {
     pub(super) async fn on_assistant_audio_state(
         &mut self,
         run_id: u64,
-        _request_id: u64,
+        request_id: u64,
         state: String,
         message: String,
     ) {
@@ -96,6 +96,9 @@ impl super::Session {
                 self.emit_assistant_status().await;
             }
             "tts_done" => {
+                if !self.assistant.tts_speaking || request_id != self.assistant.tts_request {
+                    return;
+                }
                 self.assistant.tts_speaking = false;
                 if self.assistant.voice_continuous
                     && matches!(

@@ -295,8 +295,15 @@ class MesaService : Service() {
                 AssistantAudioShim.flushPlayback()
                 AssistantTtsShim.stop()
             }
-            "assistant_tts_speak" -> AssistantTtsShim.speak(this, payload)
-            "assistant_tts_play_wav" -> AssistantTtsShim.playWavFile(payload)
+            "assistant_tts_speak", "assistant_tts_play_wav" -> {
+                val requestId = payload.substringBefore('\t').toLongOrNull() ?: 0L
+                val content = payload.substringAfter('\t')
+                if (kind == "assistant_tts_speak") {
+                    AssistantTtsShim.speak(this, requestId, content)
+                } else {
+                    AssistantTtsShim.playWavFile(requestId, content)
+                }
+            }
             "assistant_tts_stop" -> AssistantTtsShim.stop()
             "assistant_capture_stop" -> {
                 ScreenCaptureShim.stop(this, notify = false)

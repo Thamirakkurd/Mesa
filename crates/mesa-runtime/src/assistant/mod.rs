@@ -192,6 +192,7 @@ pub enum AssistantWorkerEvent {
     /// Safety timeout when Android TTS did not emit `tts_done` in time.
     TtsTimeout {
         run_id: u64,
+        request_id: u64,
     },
     /// News from the work on the words of the screen.
     Lens {
@@ -239,7 +240,7 @@ impl AssistantWorkerEvent {
             | Self::VoiceTranscribed { run_id, .. }
             | Self::VoiceFailed { run_id, .. }
             | Self::Lens { run_id, .. }
-            | Self::TtsTimeout { run_id }
+            | Self::TtsTimeout { run_id, .. }
             | Self::WorkerExited { run_id } => *run_id,
         }
     }
@@ -666,12 +667,9 @@ async fn get_ahead(
             () = playback.heard.notified() => looks = 0,
             words = pause_in(&mut speech, &answered) => {
                 // More speech makes this reply useless, so stop at the next word.
-                let thought = tokio::select! {
-                    () = state.think_ahead(&idle, &words) => true,
-                    _ = speech.changed() => false,
-                };
-                if thought {
-                    state.open_early(&idle, &words).await;
+                tokio::select! {
+                    () = state.think_ahead(&idle, &words) => {},
+                    _ = speech.changed() => {},
                 }
                 answered = words;
             }
