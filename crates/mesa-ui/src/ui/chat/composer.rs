@@ -102,7 +102,8 @@ pub fn Composer(
     };
     // A table hears one question at a time. Everything else can be talked to while it works.
     let talks = generating && app.read().running_table_run_id().is_none();
-    let idle = blank && attachments.is_empty() && !generating && !listening;
+    let has_draft = !blank || !attachments.is_empty();
+    let idle = !has_draft && !generating && !listening;
     let class = match (draft, idle) {
         (true, _) => "composer slim",
         (false, true) => "composer idle",
@@ -143,7 +144,7 @@ pub fn Composer(
                     }
                 },
             }
-            div { class: "composer-row",
+            div { class: if talks && !listening { "composer-row talking" } else { "composer-row" },
                 AttachmentMenu { app, open: attach_open }
                 if !draft {
                     ModelChips { app, overlay, mode, locked: talks }
@@ -151,7 +152,7 @@ pub fn Composer(
                 if listening {
                     StopVoice { app }
                 } else if talks {
-                    TalkActions { app }
+                    TalkActions { app, has_draft, queue_default: queue_by_default() }
                 } else {
                     ComposerActions { app, overlay, mode, generating, blank }
                 }
@@ -248,52 +249,50 @@ fn talk_action_modes(queue_default: bool) -> (bool, &'static str, &'static str) 
     }
 }
 
-/// While a model works, one can either send immediately or queue for afterwards.
+/// Voice stays next to the primary button as the draft changes. A sendable
+/// draft adds the other delivery option between Stop and the microphone.
 #[component]
-fn TalkActions(app: Signal<AppModel>) -> Element {
-    let blank = {
-        let state = app.read();
-        state.draft.trim().is_empty() && state.attachments.is_empty()
-    };
-    let (primary_now, secondary_label, primary_label) = talk_action_modes(queue_by_default());
+fn TalkActions(app: Signal<AppModel>, has_draft: bool, queue_default: bool) -> Element {
+    let (primary_now, secondary_label, primary_label) = talk_action_modes(queue_default);
     let secondary_title = if primary_now {
         "Queue until this finishes"
     } else {
         "Send now while the model works"
     };
     rsx! {
-        button {
-            class: "round-btn ghost stop-beside",
-            r#type: "button",
-            title: "Stop",
-            onclick: move |_| cancel_generation(app),
-            Icon { name: IconName::Stop, size: 24 }
-        }
-        if blank {
+        div { class: "composer-talk-actions",
+            button {
+                class: "round-btn ghost stop-beside",
+                r#type: "button",
+                title: "Stop",
+                onclick: move |_| cancel_generation(app),
+                Icon { name: IconName::Stop, size: 24 }
+            }
+            if has_draft {
+                button {
+                    class: "chip queue-btn",
+                    r#type: "button",
+                    title: "{secondary_title}",
+                    onclick: move |_| send_while_working(app, !primary_now),
+                    span { class: "chip-label", "{secondary_label}" }
+                }
+            }
             button {
                 class: "round-btn ghost",
                 r#type: "button",
-                title: "Add by voice",
+                title: if has_draft { "Add by voice" } else { "Voice input" },
                 onclick: move |_| toggle_voice(app),
                 Icon { name: IconName::Mic, size: 24 }
             }
-        } else {
-            button {
-                class: "chip queue-btn",
-                r#type: "button",
-                title: "{secondary_title}",
-                onclick: move |_| send_while_working(app, !primary_now),
-                "{secondary_label}"
-            }
-        }
-        Press {
-            class: if blank { "round-btn blank".to_owned() } else { "round-btn".to_owned() },
-            label: primary_label.to_owned(),
-            on_tap: move |_| send_while_working(app, primary_now),
-            on_long: move |_| send_while_working(app, !primary_now),
-            Icon {
-                name: if primary_now { IconName::ArrowUp } else { IconName::Alarm },
-                size: 24,
+            Press {
+                class: if has_draft { "round-btn".to_owned() } else { "round-btn blank".to_owned() },
+                label: primary_label.to_owned(),
+                on_tap: move |_| send_while_working(app, primary_now),
+                on_long: move |_| send_while_working(app, !primary_now),
+                Icon {
+                    name: if primary_now { IconName::ArrowUp } else { IconName::Alarm },
+                    size: 24,
+                }
             }
         }
     }
@@ -795,5 +794,49 @@ mod tests {
             talk_action_modes(true),
             (false, "Send now", "Queue. Hold to send now")
         );
+    }
+
+    #[test]
+    fn talking_composer_renders_mic_alongside_either_delivery_option() {
+        use super::{AppModel, TalkActions};
+        use dioxus::core::{AttributeValue, Mutation};
+        use dioxus::prelude::*;
+
+        fn view((has_draft, queue_default): (bool, bool)) -> Element {
+            let app = use_signal(AppModel::default);
+            rsx! { TalkActions { app, has_draft, queue_default } }
+        }
+
+        for has_draft in [false, true] {
+            for queue_default in [false, true] {
+                let mut dom = VirtualDom::new_with_props(view, (has_draft, queue_default));
+                let edits = dom.rebuild_to_vec().edits;
+                let has_title = |title: &str| {
+                    edits.iter().any(|edit| {
+                        matches!(
+                            edit,
+                            Mutation::SetAttribute {
+                                name: "title",
+                                value: AttributeValue::Text(text),
+                                ..
+                            } if text == title
+                        )
+                    })
+                };
+                assert!(has_title(if has_draft {
+                    "Add by voice"
+                } else {
+                    "Voice input"
+                }));
+                assert_eq!(
+                    has_title("Queue until this finishes"),
+                    has_draft && !queue_default
+                );
+                assert_eq!(
+                    has_title("Send now while the model works"),
+                    has_draft && queue_default
+                );
+            }
+        }
     }
 }

@@ -164,6 +164,18 @@
   order: 2;
 }
 
+.composer.slim:has(.composer-talk-actions) > .composer-input {
+  flex-basis: 110px;
+}
+
+.composer.slim .composer-talk-actions {
+  order: 2;
+}
+
+.composer.slim .composer-talk-actions .round-btn {
+  order: 0;
+}
+
 .composer.slim .attach-btn {
   order: 0;
 }

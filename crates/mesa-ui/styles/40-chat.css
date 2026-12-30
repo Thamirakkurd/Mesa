@@ -974,6 +974,12 @@
   padding: 0 0 8px;
 }
 
+/* Wrap the actions together before squeezing the model and mode into icons. */
+.composer-row.talking {
+  flex-wrap: wrap;
+  gap: 4px 2px;
+}
+
 .composer-chips {
   display: flex;
   flex: 1;
@@ -982,6 +988,23 @@
   min-width: 0;
   overflow: auto hidden;
   scrollbar-width: none;
+}
+
+.composer-row.talking .composer-chips {
+  flex: 1 1 130px;
+}
+
+.composer-talk-actions {
+  display: flex;
+  flex: 1 0 auto;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.composer-talk-actions .stop-beside {
+  margin-right: auto;
 }
 
 .model-chip {
@@ -1175,7 +1198,8 @@
 }
 
 .queue-btn {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
   min-height: 44px;
   padding: 0 14px;
   white-space: nowrap;
