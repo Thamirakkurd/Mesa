@@ -430,23 +430,6 @@ fn Home(app: Signal<AppModel>, mut page: Signal<Page>) -> Element {
                         }
                     }
                 }
-                if state.status.mode == AssistantMode::Act && state.status.backend == AssistantBackendKind::Planner && state.status.label != "Paused" {
-                    div { class: "assistant-quick", role: "group", aria_label: "Quick actions",
-                        for (label, icon, step) in [
-                            ("Back", IconName::Back, "/key back"),
-                            ("Scroll down", IconName::ArrowDown, "/scroll down"),
-                            ("Scroll up", IconName::ArrowUp, "/scroll up"),
-                        ] {
-                            button {
-                                key: "{label}",
-                                r#type: "button",
-                                onclick: move |_| bridge::send_body(ClientBody::AssistantSendText { text: step.to_owned() }),
-                                Icon { name: icon, size: 16 }
-                                "{label}"
-                            }
-                        }
-                    }
-                }
             } else if state.status.error.is_empty() {
                 p { class: "assistant-caption", "Waiting for the assistant to be ready." }
             }
@@ -738,7 +721,7 @@ fn mode_hint(mode: AssistantMode) -> &'static str {
     match mode {
         AssistantMode::Guide => "Explains the screen and shows where to tap.",
         AssistantMode::DryRun => "Previews each step without taking action.",
-        AssistantMode::Act => "Taps, types and scrolls. Quick actions skip model loading.",
+        AssistantMode::Act => "Taps, types and scrolls.",
     }
 }
 
