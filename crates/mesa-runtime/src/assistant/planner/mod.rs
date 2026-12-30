@@ -424,6 +424,12 @@ pub struct PlannerState {
     scrolled: Option<scroll::Way>,
     /// The app that was open last. "Play it" from Mesa's own sheet is about that one.
     last_app: String,
+    /// Apps visited during this task, used to ensure required apps were really opened.
+    visited_apps: HashSet<String>,
+    /// Key values/facts read earlier in this task, carried across app switches.
+    noted: Vec<String>,
+    /// Whether an overflow menu (`More` / `More options`) was already opened this task.
+    checked_overflow: bool,
     /// Mesa plays a game by itself, and nobody is asked for a yes.
     playing: bool,
 }
@@ -468,6 +474,9 @@ impl PlannerState {
         self.blank_app = None;
         self.left = false;
         self.typed = None;
+        self.visited_apps.clear();
+        self.noted.clear();
+        self.checked_overflow = false;
         self.budget.new_turn();
     }
 
@@ -532,11 +541,32 @@ impl PlannerState {
         self.grounder.update(activity, elements);
         let app = compact::app_name(activity);
         if activity != OWN_SHEET && !["home screen", "unknown", "mesa"].contains(&app.as_str()) {
-            self.last_app = app;
+            self.last_app = app.clone();
+            let pkg = activity
+                .split('/')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if !pkg.is_empty() {
+                self.visited_apps.insert(pkg);
+            }
+            self.visited_apps.insert(app.to_ascii_lowercase());
         }
         let package = memory::extract_package(activity);
         let signature = memory::screen_signature(&package, self.grounder.elements());
         self.current_screen = (package, signature);
+    }
+
+    /// Record one compact fact to carry across app switches in the current task.
+    fn note_fact(&mut self, fact: String) {
+        let trimmed = fact.trim();
+        if trimmed.is_empty() || self.noted.iter().any(|existing| existing == trimmed) {
+            return;
+        }
+        if self.noted.len() >= 4 {
+            self.noted.remove(0);
+        }
+        self.noted.push(trimmed.to_owned());
     }
 
     /// A number in this answer that the model cannot have read anywhere. Small models

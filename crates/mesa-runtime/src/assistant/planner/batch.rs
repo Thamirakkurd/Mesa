@@ -385,8 +385,19 @@ impl Batch {
                 match into {
                     None if unseen && unfocused => {
                         if lists_controls(state) {
-                            self.note.push_str(NO_TEXT_BOX);
-                            self.note.push('\n');
+                            state.note_fact(format!("To write: {text}"));
+                            if let Some(app) = compact::next_app(
+                                &self.task,
+                                state.grounder.last_activity(),
+                                &state.visited_apps,
+                            ) {
+                                self.note.push_str(&format!(
+                                    "There is no text box on this screen. Open {app} first: open {app}\n"
+                                ));
+                            } else {
+                                self.note.push_str(NO_TEXT_BOX);
+                                self.note.push('\n');
+                            }
                         }
                         Some(self.finish())
                     }
@@ -395,7 +406,18 @@ impl Batch {
                         self.search(ctx, state, text, on_event).await
                     }
                     None if unfocused && state.on_phone() && lists_controls(state) => {
-                        Some(self.replan(NO_TEXT_BOX.to_owned(), on_event))
+                        state.note_fact(format!("To write: {text}"));
+                        let reason = match compact::next_app(
+                            &self.task,
+                            state.grounder.last_activity(),
+                            &state.visited_apps,
+                        ) {
+                            Some(app) => format!(
+                                "There is no text box on this screen. Open {app} first: open {app}"
+                            ),
+                            None => NO_TEXT_BOX.to_owned(),
+                        };
+                        Some(self.replan(reason, on_event))
                     }
                     Some(element) => self.type_into(ctx, state, element, text, on_event).await,
                     None => {
@@ -766,6 +788,24 @@ impl Batch {
                 }
                 _ => {}
             }
+            if state.on_phone() {
+                let steps = self.before.iter().chain(&self.done);
+                if let Some(reason) = compact::unfinished_reason(
+                    &self.task,
+                    state.grounder.last_activity(),
+                    &page,
+                    &state.visited_apps,
+                    steps,
+                ) {
+                    if summary.chars().any(|c| c.is_ascii_digit()) {
+                        state.note_fact(format!("Found: {}", summary.trim()));
+                    } else if let Some(facts) = compact::extract_screen_notes(&self.task, &page) {
+                        let app = compact::app_name(state.grounder.last_activity());
+                        state.note_fact(format!("From {app}: {facts}"));
+                    }
+                    return Some(self.replan(reason, on_event));
+                }
+            }
         }
         let steps = self.before.iter().chain(&self.done);
         if state.on_phone() && compact::changed_nothing(&self.task, steps) {
@@ -911,6 +951,47 @@ impl Batch {
                 });
                 return None;
             }
+            let tapped_label = label(control).trim().to_ascii_lowercase();
+            if matches!(
+                tapped_label.as_str(),
+                "more" | "more options" | "options" | "menu" | "overflow"
+            ) {
+                state.checked_overflow = true;
+            }
+        }
+        // Protect contextual delete tasks ("delete this note") from backing out of the open
+        // item onto a list of other items before checking the item's overflow menu (`More`).
+        if state.on_phone() && compact::is_contextual_delete(&self.task) && !state.checked_overflow
+        {
+            let leaving_item = matches!(&cmd, AssistantCmd::PressKey { key } if key == "BACK")
+                || target
+                    .as_ref()
+                    .filter(|_| taps(&cmd))
+                    .is_some_and(|control| {
+                        matches!(
+                            label(control).trim().to_ascii_lowercase().as_str(),
+                            "go back" | "navigate up" | "back"
+                        )
+                    });
+            if leaving_item {
+                let page = state.compact(ctx);
+                if let Some(more) = compact::overflow_button(&page) {
+                    let reason = format!(
+                        "Stay on this item first. Try tapping {:?} to see hidden options.",
+                        more.name
+                    );
+                    return Some(self.replan(reason, on_event));
+                }
+            }
+        }
+        // Preserve compact key values from the screen we are leaving when switching apps.
+        if let Some(facts) =
+            (state.on_phone() && matches!(&cmd, AssistantCmd::Open { .. }) && !self.page.idle)
+                .then(|| compact::extract_screen_notes(&self.task, &self.page))
+                .flatten()
+        {
+            let app = compact::app_name(state.grounder.last_activity());
+            state.note_fact(format!("From {app}: {facts}"));
         }
         if ctx.cancel.is_cancelled() {
             return Some(self.finish());
@@ -1168,6 +1249,15 @@ impl Batch {
         }
         if let Some(found) = self.find_below(ctx, state, label).await {
             return Ok(found);
+        }
+        if state.on_phone() && !state.checked_overflow {
+            let page = state.compact(ctx);
+            if let Some(more) = compact::overflow_button(&page) {
+                return Err(format!(
+                    "Could not find {label:?} on screen. Try tapping {:?} to see hidden options.",
+                    more.name
+                ));
+            }
         }
         // A similar name is not good enough: it may belong to something else entirely.
         Err(format!("Could not find {label:?} on screen"))

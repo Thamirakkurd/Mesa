@@ -40,9 +40,25 @@ object HostStatusProbe {
         if (exact.isNotEmpty()) return exact
         val prefix = first { it.startsWith(wanted) }
         if (prefix.isNotEmpty()) return prefix
-        return first { label ->
+        val wordHit = first { label ->
             label.split(' ', '-', '_', '.', '(', ')').any { it == wanted }
         }
+        if (wordHit.isNotEmpty()) return wordHit
+        // Vendor-qualified names such as "Google Maps", "Google Translate",
+        // or "Honor Notes" whose launcher icon reads "Maps" / "Translate" / "Notes":
+        // require the package id to carry the vendor word so "Google Maps"
+        // never resolves to a third-party map app.
+        val tokens = wanted.split(' ', '-', '_').filter { it.isNotEmpty() }
+        if (tokens.size >= 2) {
+            val qualifier = tokens.first()
+            val core = tokens.drop(1).joinToString(" ")
+            val qualified = matches.firstOrNull { (label, pkg, _) ->
+                val pkgLower = pkg.lowercase()
+                (label == core || label.startsWith(core)) && pkgLower.contains(qualifier)
+            }?.second
+            if (!qualified.isNullOrEmpty()) return qualified
+        }
+        return ""
     }
 
     /** Forward the most recent OS kill reason recorded for this package. */

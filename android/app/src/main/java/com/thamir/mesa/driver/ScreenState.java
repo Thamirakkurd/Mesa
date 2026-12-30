@@ -454,7 +454,7 @@ public final class ScreenState {
         Rect screen = lookAt(windows, (root, area, front, floating) -> {
             top.name(root.getPackageName(), front, floating);
             int first = nodes.length();
-            collect(root, bounds, nodes, 0);
+            collect(root, bounds, nodes, 0, -1);
             if (front && !floating && first == 0) {
                 top.tip = onlyTells(root, area, nodes);
                 top.area = area;
@@ -469,7 +469,7 @@ public final class ScreenState {
                 }
                 root.getBoundsInScreen(bounds);
                 screen.union(bounds);
-                collect(root, bounds, nodes, 0);
+                collect(root, bounds, nodes, 0, -1);
             }
         }
         JSONObject payload = new JSONObject();
@@ -586,7 +586,7 @@ public final class ScreenState {
     }
 
     private void collect(
-            AccessibilityNodeInfo node, Rect bounds, JSONArray out, int depth)
+            AccessibilityNodeInfo node, Rect bounds, JSONArray out, int depth, int parentIndex)
             throws Exception {
         if (node == null || depth > MAX_DEPTH || out.length() >= MAX_NODES || !node.isVisibleToUser()
                 || SystemClock.uptimeMillis() > lookUntil) {
@@ -603,8 +603,11 @@ public final class ScreenState {
         boolean focused = node.isFocused();
         boolean interesting = node.isClickable() || node.isLongClickable() || node.isScrollable()
                 || node.isCheckable() || editable || focused || !text.isEmpty() || !desc.isEmpty();
+        int nextParent = parentIndex;
         if (interesting && bounds.right > bounds.left && bounds.bottom > bounds.top) {
+            int myIndex = out.length();
             JSONObject obj = new JSONObject();
+            obj.put("p", parentIndex);
             put(obj, "t", text);
             put(obj, "d", desc);
             put(obj, "r", node.getViewIdResourceName());
@@ -627,10 +630,11 @@ public final class ScreenState {
             }
             obj.put("en", node.isEnabled());
             out.put(obj);
+            nextParent = myIndex;
         }
         int count = node.getChildCount();
         for (int i = 0; i < count && out.length() < MAX_NODES; i++) {
-            collect(node.getChild(i), bounds, out, depth + 1);
+            collect(node.getChild(i), bounds, out, depth + 1, nextParent);
         }
     }
 

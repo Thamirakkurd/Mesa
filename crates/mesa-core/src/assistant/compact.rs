@@ -132,7 +132,7 @@ impl CompactScreen {
     /// "Add contact", or just "Delete" for "Delete alarm".
     fn meaning(&self, name: &str) -> Option<&Named> {
         const SAME: [&[&str]; 4] = [
-            &["add", "create", "new", "make", "compose"],
+            &["add", "create", "new", "make", "compose", "typed"],
             &["delete", "remove", "erase", "discard"],
             &["save", "done", "ok", "confirm"],
             &["edit", "change", "modify"],
@@ -828,28 +828,202 @@ fn own_page(screen: &CompactScreen, task: &str) -> Option<&'static str> {
     ];
     // "How much battery do I have left", and not "where is a battery shop".
     const OWN: [&str; 8] = ["my", "phone", "device", "i", "left", "free", "this", "on"];
-    // "Turn on dark mode in YouTube" is about YouTube.
-    const ELSEWHERE: [&str; 4] = ["in", "here", "app", "for"];
-    let said = words(task);
+    // "Turn on dark mode in YouTube" is about YouTube, but "in Settings" is Settings itself.
+    const ELSEWHERE: [&str; 3] = ["here", "app", "for"];
+    const CHECKS: [&str; 4] = ["check", "find", "see", "show"];
+    let first_wish = wishes(task).into_iter().next().unwrap_or_default();
+    let scope = if first_wish.is_empty() {
+        task
+    } else {
+        first_wish.as_str()
+    };
+    let said = words(scope);
     let has = |some: &[&str]| said.iter().any(|word| some.contains(&word.as_str()));
-    if has(&ELSEWHERE) || is_question(task) && !has(&OWN) {
+    let in_settings = said
+        .windows(2)
+        .any(|pair| pair[0] == "in" && matches!(pair[1].as_str(), "settings" | "setting"))
+        || said.windows(3).any(|tri| {
+            tri[0] == "in"
+                && matches!(tri[1].as_str(), "the" | "my" | "phone" | "android")
+                && matches!(tri[2].as_str(), "settings" | "setting")
+        });
+    let in_other_app = said.iter().any(|word| word == "in") && !in_settings;
+    let checking = without_politeness(scope)
+        .first()
+        .is_some_and(|word| CHECKS.contains(&word.as_str()))
+        && (has(&OWN) || in_settings);
+    if in_other_app || has(&ELSEWHERE) || is_question(scope) && !has(&OWN) && !in_settings {
         return None;
     }
-    let names: &[&str] = if wanted_state(task).is_some() {
+    let names: &[&str] = if wanted_state(scope).is_some() {
         &TURNED
-    } else if is_question(task) {
+    } else if is_question(scope) || checking {
         &ASKED
     } else {
-        let task = without_politeness(task);
-        let sets = task
+        let scope_words = without_politeness(scope);
+        let sets = scope_words
             .first()
             .is_some_and(|word| SETS.contains(&word.as_str()));
         sets.then_some(&SET[..])?
     };
-    let wish = squeeze(task);
+    let wish = squeeze(scope);
     let name = names.iter().find(|name| wish.contains(&squeeze(name)))?;
     let shown = |item: &Named| squeeze(&item.name).contains(&squeeze(name));
     (!screen.items.iter().any(shown)).then_some(name)
+}
+
+/// Spoken app phrases mapped to `(open_target, app_name_aliases)`.
+/// Multi-word entries come first so "google maps" wins over "maps".
+const APP_TARGETS: &[(&str, &str, &[&str])] = &[
+    ("google maps", "google maps", &["maps"]),
+    ("google translate", "google translate", &["translate"]),
+    ("google keep", "google keep", &["keep"]),
+    ("youtube music", "youtube music", &["music"]),
+    ("play store", "play store", &["vending", "play"]),
+    ("google play", "play store", &["vending", "play"]),
+    ("youtube", "youtube", &["youtube"]),
+    ("maps", "maps", &["maps"]),
+    ("translate", "google translate", &["translate"]),
+    ("notes", "notes", &["note", "notepad", "keep"]),
+    ("notepad", "notes", &["note", "notepad", "keep"]),
+    ("keep", "google keep", &["keep"]),
+    ("settings", "settings", &["settings"]),
+    ("setting", "settings", &["settings"]),
+    ("chrome", "chrome", &["chrome"]),
+    ("firefox", "firefox", &["firefox", "fenix"]),
+    ("whatsapp", "whatsapp", &["whatsapp"]),
+    ("telegram", "telegram", &["telegram", "messenger"]),
+    ("instagram", "instagram", &["instagram"]),
+    ("tiktok", "tiktok", &["musically", "trill", "tiktok"]),
+    ("gmail", "gmail", &["gm", "gmail"]),
+    ("spotify", "spotify", &["spotify"]),
+    ("calculator", "calculator", &["calculator"]),
+    ("calendar", "calendar", &["calendar"]),
+    ("clock", "clock", &["clock", "deskclock"]),
+    ("contacts", "contacts", &["contact", "contacts", "dialer"]),
+    ("camera", "camera", &["camera"]),
+    ("files", "files", &["files", "documentsui", "mixplorer"]),
+];
+
+/// Whether `activity_or_app` belongs to one of `aliases`.
+pub fn app_matches(activity_or_app: &str, aliases: &[&str]) -> bool {
+    let app = app_name(activity_or_app).to_ascii_lowercase();
+    let pkg = activity_or_app
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    aliases.iter().any(|alias| {
+        app == *alias || app.contains(alias) || pkg.split('.').any(|seg| seg == *alias)
+    })
+}
+
+fn screen_matches_app(screen: &CompactScreen, aliases: &[&str]) -> bool {
+    if screen.idle {
+        return false;
+    }
+    let current = screen
+        .text
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("Screen:"))
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    aliases
+        .iter()
+        .any(|alias| current == *alias || current.contains(alias))
+}
+
+fn match_app_at(
+    tokens: &[&str],
+    allow_ambiguous_bare: bool,
+) -> Option<(&'static str, &'static [&'static str])> {
+    for (phrase, target, aliases) in APP_TARGETS {
+        let parts: Vec<&str> = phrase.split_whitespace().collect();
+        if tokens.len() >= parts.len() && tokens[..parts.len()] == parts[..] {
+            if !allow_ambiguous_bare && matches!(*phrase, "translate" | "keep" | "files") {
+                continue;
+            }
+            return Some((*target, *aliases));
+        }
+    }
+    None
+}
+
+/// Extract an explicitly named app target from one wish, when framed as an app
+/// ("in Google Maps", "search YouTube for ...", "open Notes", "write it in a new note").
+fn wish_app(wish: &str) -> Option<(&'static str, &'static [&'static str])> {
+    let owned = without_politeness(wish);
+    let tokens: Vec<&str> = owned.iter().map(String::as_str).collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    // 1. Prepositional app frame anywhere in the wish: "in Google Maps", "on YouTube",
+    // "in Settings", "in a new note", "in a new Keep note".
+    for (i, token) in tokens.iter().enumerate() {
+        if matches!(
+            *token,
+            "in" | "on" | "from" | "using" | "via" | "into" | "inside"
+        ) {
+            let mut rest = &tokens[i + 1..];
+            if matches!(rest.first(), Some(&("the" | "my"))) {
+                rest = &rest[1..];
+            }
+            if let Some(hit) = match_app_at(rest, true) {
+                return Some(hit);
+            }
+            if matches!(
+                rest,
+                ["a", "new", "keep", "note", ..] | ["new", "keep", "note", ..]
+            ) {
+                return Some(("google keep", &["keep"]));
+            }
+            if matches!(
+                rest,
+                ["a", "new", "note", ..] | ["new", "note", ..] | ["a", "note", ..]
+            ) {
+                return Some(("notes", &["note", "notepad", "keep"]));
+            }
+        }
+    }
+    // 2. Leading verb targeting an app directly: "search YouTube for ...",
+    // "open Notes", "go to Google Maps".
+    let rest = match tokens[..] {
+        ["go" | "switch" | "back", "to", ref rest @ ..] => rest,
+        ["open" | "launch" | "start" | "search" | "check" | "use", ref rest @ ..] => rest,
+        _ => return None,
+    };
+    let rest = match rest {
+        ["the" | "my", ref tail @ ..] => tail,
+        _ => rest,
+    };
+    let allow_bare = matches!(tokens[0], "open" | "launch" | "start" | "go" | "switch");
+    match_app_at(rest, allow_bare)
+}
+
+/// The explicitly named app the task starts in, if any.
+pub fn named_app_in_task(task: &str) -> Option<&'static str> {
+    let first = wishes(task).into_iter().next()?;
+    wish_app(&first).map(|(target, _)| target)
+}
+
+fn named_app(screen: &CompactScreen, task: &str) -> Option<&'static str> {
+    if site(task).is_some() {
+        return None;
+    }
+    let first = wishes(task).into_iter().next()?;
+    let (target, aliases) = wish_app(&first)?;
+    if screen_matches_app(screen, aliases) {
+        return None;
+    }
+    // Do not force `open` when the task itself starts with "open <app>" (handled by
+    // OneStep::Open so home-screen icons can still be tapped directly).
+    let raw = without_politeness(&first);
+    if matches!(raw.first().map(String::as_str), Some("open" | "launch")) {
+        return None;
+    }
+    Some(target)
 }
 
 /// The app that holds what a task is about, unless it is open or the page shows something
@@ -1108,7 +1282,9 @@ pub fn is_command(task: &str) -> bool {
 fn may_be_done(screen: &CompactScreen, task: &str, progress: &str) -> bool {
     let set = |item: &Named| item.on.is_some_and(|on| is_set(task, &item.name, on));
     // What the settings or another app know is not on this page.
-    let elsewhere = own_page(screen, task).is_some() || own_app(screen, task).is_some();
+    let elsewhere = own_page(screen, task).is_some()
+        || own_app(screen, task).is_some()
+        || named_app(screen, task).is_some();
     let answered = !is_command(task) && !elsewhere;
     !progress.trim().is_empty() || answered || screen.items.iter().any(set)
 }
@@ -1266,6 +1442,22 @@ fn counted_video<'a>(screen: &'a CompactScreen, task: &str) -> Option<&'a Named>
     screen.items.iter().filter(|item| item.video).nth(at)
 }
 
+/// Same as [`counted_video`], for a multi-step wish like "search YouTube for piano music,
+/// open the second video, then pause it" once search results have loaded and no video has
+/// been played yet.
+fn counted_video_next<'a>(
+    screen: &'a CompactScreen,
+    task: &str,
+    progress: &str,
+) -> Option<&'a Named> {
+    if !progress.contains("key enter") || progress.contains("play video") {
+        return None;
+    }
+    wishes(task)
+        .iter()
+        .find_map(|wish| counted_video(screen, wish))
+}
+
 /// How such a task has to begin, as a grammar rule. Small models get even these wrong
 /// now and then, and there is nothing to decide about them.
 fn plain_start(screen: &CompactScreen, task: &str) -> Option<String> {
@@ -1273,6 +1465,9 @@ fn plain_start(screen: &CompactScreen, task: &str) -> Option<String> {
         return Some(quoted(&format!("open {page} settings")));
     }
     if let Some(app) = own_app(screen, task) {
+        return Some(quoted(&format!("open {app}")));
+    }
+    if let Some(app) = named_app(screen, task) {
         return Some(quoted(&format!("open {app}")));
     }
     if let Some(video) = counted_video(screen, task) {
@@ -1385,7 +1580,11 @@ pub fn plan_grammar(screen: &CompactScreen, can_act: bool, task: &str, progress:
     let clock = clock::asked_for(task).map(str::to_owned);
     let plain = clock
         .or_else(|| plain_start(screen, task))
-        .filter(|_| progress.trim().is_empty());
+        .filter(|_| progress.trim().is_empty())
+        .or_else(|| {
+            counted_video_next(screen, task, progress)
+                .map(|video| format!("\"tap \" ( {} )", name_rule(screen, &video.name)))
+        });
     let first = plain.unwrap_or_else(|| first.join(" | "));
     format!(
         "root ::= {start}first ( \"\\n\" next ){{0,{}}} ( \"\\n\" done )?\n\
@@ -2042,6 +2241,245 @@ fn was_chosen(wish: &str, screen: &CompactScreen, place: &str) -> bool {
             .items
             .iter()
             .any(|item| item.enabled && CONFIRM.contains(&item.name.to_lowercase().as_str()))
+}
+
+/// Next app explicitly required by `task` that has not been opened/visited yet.
+pub fn next_app(
+    task: &str,
+    current_activity: &str,
+    visited: &std::collections::HashSet<String>,
+) -> Option<&'static str> {
+    let seen = |aliases: &[&str]| {
+        app_matches(current_activity, aliases)
+            || visited.iter().any(|app| app_matches(app, aliases))
+    };
+    for wish in wishes(task) {
+        if let Some((target, _)) = wish_app(&wish).filter(|(_, aliases)| !seen(aliases)) {
+            return Some(target);
+        }
+    }
+    None
+}
+
+/// Overflow menu button (`More`, `More options`, `Options`, `Menu`) on the current page.
+pub fn overflow_button(screen: &CompactScreen) -> Option<&Named> {
+    const EXACT: [&str; 5] = ["more options", "more", "options", "menu", "overflow"];
+    EXACT.iter().find_map(|wanted| {
+        screen.items.iter().find(|item| {
+            item.enabled && !item.input && item.name.trim().eq_ignore_ascii_case(wanted)
+        })
+    })
+}
+
+/// Whether the user asked to delete/remove the currently open item ("delete this note",
+/// including ASR homophones like "delete these nodes").
+pub fn is_contextual_delete(task: &str) -> bool {
+    const DELETES: [&str; 5] = ["delete", "remove", "erase", "trash", "discard"];
+    const THIS: [&str; 5] = ["this", "that", "these", "current", "it"];
+    let first = without_politeness(task);
+    first
+        .first()
+        .is_some_and(|word| DELETES.contains(&word.as_str()))
+        && first
+            .iter()
+            .skip(1)
+            .any(|word| THIS.contains(&word.as_str()))
+}
+
+/// Compact key facts from `screen` worth carrying across an app switch (e.g.
+/// "168.39 GB free" read in Settings before switching to Notes).
+pub fn extract_screen_notes(task: &str, screen: &CompactScreen) -> Option<String> {
+    if screen.idle || screen.items.is_empty() {
+        return None;
+    }
+    let first_wish = wishes(task).into_iter().next().unwrap_or_default();
+    let topic_words: Vec<String> = words(&first_wish)
+        .into_iter()
+        .filter(|w| {
+            w.len() >= 3
+                && ![
+                    "the", "and", "for", "check", "find", "see", "open", "settings", "setting",
+                    "how", "much", "what", "have", "write", "save", "new", "note", "then",
+                ]
+                .contains(&w.as_str())
+        })
+        .collect();
+    let mut picked: Vec<String> = Vec::new();
+    let mut total_len = 0usize;
+    for item in &screen.items {
+        if item.input {
+            continue;
+        }
+        let text = item.name.trim();
+        if text.len() < 2 {
+            continue;
+        }
+        let has_digit = text.chars().any(|c| c.is_ascii_digit());
+        let item_words = words(text);
+        let matches_topic = topic_words.iter().any(|tw| {
+            item_words
+                .iter()
+                .any(|iw| iw == tw || iw.contains(tw.as_str()))
+        });
+        let lower = text.to_lowercase();
+        if has_digit
+            && (matches_topic || text.contains('%') || lower.contains("gb") || lower.contains("mb"))
+            && !picked.iter().any(|existing| existing == text)
+        {
+            if total_len + text.len() > 120 && !picked.is_empty() {
+                break;
+            }
+            total_len += text.len() + 2;
+            picked.push(text.to_owned());
+            if picked.len() >= 3 {
+                break;
+            }
+        }
+    }
+    if picked.is_empty() {
+        for item in &screen.items {
+            let text = item.name.trim();
+            if !item.input && text.chars().any(|c| c.is_ascii_digit()) && text.len() <= 60 {
+                picked.push(text.to_owned());
+                if picked.len() >= 2 {
+                    break;
+                }
+            }
+        }
+    }
+    (!picked.is_empty()).then(|| picked.join("; "))
+}
+
+/// Concrete unmet requirement that blocks claiming `done` on an Act task.
+pub fn unfinished_reason<'a>(
+    task: &str,
+    current_activity: &str,
+    screen: &CompactScreen,
+    visited: &std::collections::HashSet<String>,
+    steps: impl Iterator<Item = &'a String>,
+) -> Option<String> {
+    if is_question(task) {
+        return None;
+    }
+    let steps: Vec<&String> = steps.collect();
+    if let Some(app) = next_app(task, current_activity, visited) {
+        return Some(format!(
+            "Not done yet: you have not opened {app} yet. Write: open {app}"
+        ));
+    }
+    let all_wishes = wishes(task);
+    let has_non_search_type = steps.iter().any(|step| {
+        step.starts_with("Ran type ")
+            && match step.rsplit_once("\" into \"") {
+                Some((_, into)) => !is_search_label(into),
+                None => true,
+            }
+    });
+    for (idx, wish) in all_wishes.iter().enumerate() {
+        let w = without_politeness(wish);
+        let Some(first) = w.first().map(String::as_str) else {
+            continue;
+        };
+        let wants_text = matches!(first, "write" | "type")
+            || (matches!(first, "save" | "create" | "add" | "make")
+                && clock::asked_for(wish).is_none()
+                && (w.iter().any(|word| {
+                    matches!(
+                        word.as_str(),
+                        "note"
+                            | "notes"
+                            | "message"
+                            | "text"
+                            | "contact"
+                            | "email"
+                            | "draft"
+                            | "saying"
+                    )
+                }) || (idx > 0 && w.iter().any(|word| word == "it"))));
+        if wants_text && !has_non_search_type {
+            return Some("Not done yet: you have not written the text yet.".to_owned());
+        }
+        if matches!(first, "delete" | "remove" | "erase" | "trash" | "uninstall") {
+            const DELETES: [&str; 8] = [
+                "bin",
+                "clear",
+                "delete",
+                "discard",
+                "erase",
+                "remove",
+                "trash",
+                "uninstall",
+            ];
+            let deleted = steps.iter().any(|step| {
+                (step.starts_with("Ran tap") || step.starts_with("Ran long_press"))
+                    && words(step)
+                        .iter()
+                        .any(|word| DELETES.contains(&word.as_str()))
+            });
+            if !deleted {
+                return Some("Not done yet: nothing was deleted yet.".to_owned());
+            }
+        }
+    }
+    if let Some(last) = all_wishes.last() {
+        let w = without_politeness(last);
+        if w.first().map(String::as_str) == Some("pause") {
+            let last_play = steps.iter().rposition(|step| {
+                step.starts_with("Ran play video") || step.starts_with("Ran key play")
+            });
+            let last_pause = steps.iter().rposition(|step| {
+                step.eq_ignore_ascii_case("Ran key pause.")
+                    || (step.starts_with("Ran tap")
+                        && words(step).iter().any(|word| word == "pause"))
+            });
+            let paused_after_play = match (last_pause, last_play) {
+                (Some(p), Some(play)) => p > play,
+                (Some(_), None) => true,
+                (None, _) => false,
+            };
+            if !paused_after_play {
+                return Some("Not done yet: it is not paused yet. Write: key pause".to_owned());
+            }
+        }
+    }
+    if app_matches(current_activity, &["maps"]) {
+        let task_words = words(task);
+        if task_words.iter().any(|w| w == "directions") {
+            let tapped_directions = steps.iter().any(|step| {
+                step.starts_with("Ran tap") && words(step).iter().any(|w| w == "directions")
+            });
+            if !tapped_directions
+                && screen
+                    .items
+                    .iter()
+                    .any(|item| item.enabled && item.name.trim().eq_ignore_ascii_case("directions"))
+            {
+                return Some("Not done yet: tap Directions first.".to_owned());
+            }
+        }
+        if task_words
+            .iter()
+            .any(|w| matches!(w.as_str(), "walking" | "walk"))
+        {
+            let driving_selected = screen.text.lines().any(|line| {
+                let lower = line.to_lowercase();
+                lower.contains("driving") && lower.ends_with(" [selected]")
+            });
+            let walking_option = screen.items.iter().find(|item| {
+                item.enabled
+                    && words(&item.name)
+                        .iter()
+                        .any(|w| matches!(w.as_str(), "walking" | "walk"))
+            });
+            if let Some(walk) = walking_option.filter(|_| driving_selected) {
+                return Some(format!(
+                    "Not done yet: switch from Driving to Walking. Tap {:?}",
+                    walk.name
+                ));
+            }
+        }
+    }
+    None
 }
 
 fn is_set(task: &str, name: &str, on: bool) -> bool {

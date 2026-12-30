@@ -2694,3 +2694,95 @@ async fn a_missed_enter_is_pressed_again() {
         ["type \"oud music\"", "key ENTER", "key ENTER"]
     );
 }
+
+#[tokio::test]
+async fn cross_app_storage_to_note_carries_value_and_guides_to_notes() {
+    let storage_page = vec![
+        node(1, "TextView", "Storage"),
+        node(2, "TextView", "168.39 GB free"),
+    ];
+    let notes_list = vec![node(1, "Button", "Search"), node(2, "Button", "Typed note")];
+    let mut editor = node(1, "EditText", "");
+    editor.focused = true;
+    let editor_page = vec![editor, node(2, "Button", "OK")];
+    let phone = ScriptedPhone::new([
+        ("com.android.settings/.Storage", storage_page),
+        ("com.hihonor.notepad/.NotePadActivity", notes_list),
+        (
+            "com.hihonor.notepad/.NoteEditorActivity",
+            editor_page.clone(),
+        ),
+        ("com.hihonor.notepad/.NoteEditorActivity", editor_page),
+    ]);
+    let model = MockModel::new([
+        // First turn on Settings: prematurely tries to finish with the reading.
+        "done \"168.39 GB free\"",
+        // Prompted to open notes, opens Notes (carrying 168.39 GB free across!).
+        "open notes",
+        // In Notes: taps Typed note, types the carried value, saves, and finishes.
+        "tap \"Typed note\"",
+        "type \"168.39 GB free\"\ntap \"OK\"\ndone \"Saved 168.39 GB free in a new note.\"",
+    ]);
+    let (_, events) = run_on(
+        &phone,
+        &model,
+        &mut on_phone(),
+        "Check my free storage in Settings, then write it in a new note.",
+    )
+    .await;
+    let prompts = model.prompts.lock().unwrap();
+    assert!(
+        prompts[1].contains("open notes"),
+        "expected redirect to Notes: {}",
+        prompts[1]
+    );
+    assert!(
+        prompts[2].contains("168.39 GB free"),
+        "expected remembered storage reading inside Notes: {}",
+        prompts[2]
+    );
+    assert!(
+        events
+            .iter()
+            .any(|ev| matches!(ev, PlannerEvent::Done(msg) if msg.contains("168.39 GB free"))),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn contextual_delete_checks_more_menu_instead_of_backing_out() {
+    let open_note = vec![
+        node(1, "ImageButton", "Go back"),
+        node(2, "TextView", "mesa test 42"),
+        node(3, "ImageView", "Share"),
+        node(4, "ImageView", "More"),
+    ];
+    let more_menu = vec![
+        node(1, "ViewGroup", "Print"),
+        node(2, "ViewGroup", "Delete"),
+    ];
+    let phone = ScriptedPhone::new([
+        ("com.hihonor.notepad/.NoteEditorActivity", open_note),
+        ("com.hihonor.notepad/.NoteEditorActivity", more_menu),
+    ]);
+    let model = MockModel::new([
+        // Tries to back out to All notes before checking More -> blocked!
+        "tap \"Go back\"",
+        // Checks More -> sees Delete -> triggers confirmation and deletes!
+        "tap \"More\"",
+        "tap \"Delete\"\ndone \"Deleted the note.\"",
+    ]);
+    let (_, events) = run_on(&phone, &model, &mut on_phone(), "Delete these nodes.").await;
+    let prompts = model.prompts.lock().unwrap();
+    assert!(
+        prompts[1].contains("Try tapping \"More\""),
+        "expected More overflow guidance: {}",
+        prompts[1]
+    );
+    assert!(
+        events
+            .iter()
+            .any(|ev| matches!(ev, PlannerEvent::Confirm { .. })),
+        "expected Safety Gate Confirm on Delete: {events:?}"
+    );
+}

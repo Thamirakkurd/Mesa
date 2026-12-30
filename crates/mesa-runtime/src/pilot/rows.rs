@@ -55,8 +55,51 @@ fn switch_class(class: &str) -> &str {
     }
 }
 
+/// Whether `ancestor` is a real tree ancestor of `node`.
+fn is_ancestor(parents: &[Option<usize>], ancestor: usize, node: usize) -> bool {
+    let mut cur = parents.get(node).copied().flatten();
+    let mut steps = 0usize;
+    while let Some(parent) = cur {
+        if parent == ancestor {
+            return true;
+        }
+        steps += 1;
+        if steps >= parents.len() {
+            break;
+        }
+        cur = parents.get(parent).copied().flatten();
+    }
+    false
+}
+
+/// Multiple icon-only (`content-desc`, no `text`) items side-by-side belong to a
+/// floating action bar / toolbar (e.g. More / Typed note / Recordings), not a single row.
+fn is_horizontal_icon_bar(elements: &[UiElement], pictures: &[usize]) -> bool {
+    if pictures.len() < 2 {
+        return false;
+    }
+    let mut ranges: Vec<(i32, i32)> = pictures
+        .iter()
+        .map(|&idx| (elements[idx].bounds.0, elements[idx].bounds.2))
+        .collect();
+    ranges.sort_by_key(|(left, _)| *left);
+    ranges.windows(2).any(|pair| pair[0].1 <= pair[1].0)
+}
+
 /// Join the rows of one screen of this height.
-pub(super) fn join(mut elements: Vec<UiElement>, height: i32) -> Vec<UiElement> {
+#[cfg(test)]
+pub(super) fn join(elements: Vec<UiElement>, height: i32) -> Vec<UiElement> {
+    join_with_parents(elements, height, None)
+}
+
+/// Join the rows of one screen, restricting ownership to true tree ancestors
+/// whenever parent indices are available so floating overlay controls are never
+/// swallowed by an underlying list row.
+pub(super) fn join_with_parents(
+    elements: Vec<UiElement>,
+    height: i32,
+    parents: Option<Vec<Option<usize>>>,
+) -> Vec<UiElement> {
     // A box around a box of the same size is the same row twice.
     let twice: Vec<Bounds> = elements
         .iter()
@@ -64,16 +107,57 @@ pub(super) fn join(mut elements: Vec<UiElement>, height: i32) -> Vec<UiElement> 
         .map(|element| element.bounds)
         .collect();
     let mut met: Vec<Bounds> = Vec::new();
-    elements.retain(|element| {
+    let mut keep = Vec::with_capacity(elements.len());
+    for element in &elements {
         let bounds = element.bounds;
         let nameless = element.clickable && !element.checkable && element.label().is_empty();
-        if !nameless || twice.iter().filter(|other| **other == bounds).count() < 2 {
-            return true;
+        let retained = if !nameless || twice.iter().filter(|other| **other == bounds).count() < 2 {
+            true
+        } else {
+            let first = !met.contains(&bounds);
+            met.push(bounds);
+            first
+        };
+        keep.push(retained);
+    }
+    let mut remap: Vec<Option<usize>> = vec![None; elements.len()];
+    let mut kept_elements = Vec::with_capacity(elements.len());
+    for (old_idx, element) in elements.into_iter().enumerate() {
+        if keep[old_idx] {
+            remap[old_idx] = Some(kept_elements.len());
+            kept_elements.push(element);
         }
-        let first = !met.contains(&bounds);
-        met.push(bounds);
-        first
-    });
+    }
+    let parents = parents
+        .filter(|p| p.len() == remap.len())
+        .map(|old_parents| {
+            let mut next = Vec::with_capacity(kept_elements.len());
+            for (old_idx, &old_parent) in old_parents.iter().enumerate() {
+                if !keep[old_idx] {
+                    continue;
+                }
+                let mut cur = old_parent;
+                let mut steps = 0usize;
+                let mapped = loop {
+                    match cur {
+                        Some(p) if p < old_parents.len() => {
+                            if let Some(new_p) = remap[p] {
+                                break Some(new_p);
+                            }
+                            steps += 1;
+                            if steps >= old_parents.len() {
+                                break None;
+                            }
+                            cur = old_parents[p];
+                        }
+                        _ => break None,
+                    }
+                };
+                next.push(mapped);
+            }
+            next
+        });
+    let mut elements = kept_elements;
     let mut gone = vec![false; elements.len()];
     // What each element sits in: the smallest box around it that takes a touch.
     let owners: Vec<Option<usize>> = elements
@@ -84,7 +168,11 @@ pub(super) fn join(mut elements: Vec<UiElement>, height: i32) -> Vec<UiElement> 
             let size = area(element.bounds);
             let around = |(other, row): &(usize, &UiElement)| {
                 let (_, top, _, bottom) = row.bounds;
+                let same_tree = parents
+                    .as_deref()
+                    .is_none_or(|tree| is_ancestor(tree, *other, at));
                 *other != at
+                    && same_tree
                     && row.clickable
                     && !row.scrollable
                     && row.has_valid_bounds()
@@ -159,6 +247,10 @@ pub(super) fn join(mut elements: Vec<UiElement>, height: i32) -> Vec<UiElement> 
         let (texts, pictures): (Vec<usize>, Vec<usize>) = labels
             .into_iter()
             .partition(|label| !elements[*label].text.trim().is_empty());
+        // A horizontal bar of distinct icon actions must stay separate controls.
+        if texts.is_empty() && is_horizontal_icon_bar(&elements, &pictures) {
+            continue;
+        }
         let mut words: Vec<String> = Vec::new();
         for label in texts.into_iter().chain(pictures) {
             let word = elements[label].label().to_owned();
@@ -329,5 +421,53 @@ mod tests {
             button,
         ];
         assert_eq!(join(page.clone(), 2400), page);
+    }
+
+    #[test]
+    fn floating_overlay_actions_are_not_swallowed_by_list_row_behind_them() {
+        let icon = |desc: &str, bounds: Bounds| {
+            let mut el = node("ImageView", "", bounds);
+            el.content_desc = desc.to_owned();
+            el
+        };
+        // List row behind the floating pill, plus sibling overlay controls at y=2500..2744.
+        let page = vec![
+            row((40, 2500, 1240, 2744)),
+            node("TextView", "Old note", (80, 2530, 800, 2600)),
+            node("TextView", "1 attachment", (80, 2610, 400, 2680)),
+            icon("More", (360, 2540, 480, 2700)),
+            icon("Typed note", (540, 2520, 740, 2720)),
+            icon("Recordings", (800, 2540, 920, 2700)),
+        ];
+        let parents = vec![None, Some(0), Some(0), None, None, None];
+        let joined = join_with_parents(page, 2800, Some(parents));
+        let labels: Vec<&str> = joined.iter().map(|el| el.label()).collect();
+        assert_eq!(
+            labels,
+            ["Old note, 1 attachment", "More", "Typed note", "Recordings"]
+        );
+    }
+
+    #[test]
+    fn horizontal_icon_bar_keeps_individual_icons_separate() {
+        let icon = |desc: &str, bounds: Bounds| {
+            let mut el = node("ImageView", "", bounds);
+            el.content_desc = desc.to_owned();
+            el
+        };
+        let page = vec![
+            row((320, 2500, 960, 2740)),
+            icon("More", (360, 2540, 480, 2700)),
+            icon("Typed note", (540, 2520, 740, 2720)),
+            icon("Recordings", (800, 2540, 920, 2700)),
+        ];
+        let parents = vec![None, Some(0), Some(0), Some(0)];
+        let joined = join_with_parents(page, 2800, Some(parents));
+        let labels: Vec<&str> = joined
+            .iter()
+            .filter(|el| !el.label().is_empty())
+            .map(|el| el.label())
+            .collect();
+        assert_eq!(labels, ["More", "Typed note", "Recordings"]);
     }
 }

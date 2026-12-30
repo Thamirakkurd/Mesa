@@ -101,14 +101,15 @@ pub const MAX_TEXT_LABELS: usize = 80;
 /// them left a snapshot of one `WebView` line. A label that only repeats
 /// the element it sits inside (a button's own text child) is skipped.
 pub fn parse_ui_xml(xml: &str) -> Vec<UiElement> {
-    let parsed = parse_nodes(xml);
+    let (parsed, parents) = parse_nodes_with_parents(xml);
     let screen = largest_screen_bounds(&parsed);
-    filter_and_number_with_screen(parsed, screen)
+    filter_and_number_with_screen(parsed, Some(parents), screen)
 }
 
 /// Filter and number pre-parsed elements (used by `mesa-driver` JSON trees).
-pub(crate) fn filter_and_number_elements(
+pub(crate) fn filter_and_number_elements_with_parents(
     parsed: Vec<UiElement>,
+    parents: Option<Vec<Option<usize>>>,
     width: i32,
     height: i32,
 ) -> Vec<UiElement> {
@@ -117,15 +118,16 @@ pub(crate) fn filter_and_number_elements(
     } else {
         largest_screen_bounds(&parsed)
     };
-    filter_and_number_with_screen(parsed, screen)
+    filter_and_number_with_screen(parsed, parents, screen)
 }
 
 fn filter_and_number_with_screen(
     parsed: Vec<UiElement>,
+    parents: Option<Vec<Option<usize>>>,
     screen: Option<(i32, i32, i32, i32)>,
 ) -> Vec<UiElement> {
     let height = screen.map_or(0, |(_, top, _, bottom)| bottom - top);
-    let parsed = rows::join(parsed, height);
+    let parsed = rows::join_with_parents(parsed, height, parents);
     let mut elements: Vec<UiElement> = Vec::new();
     let mut text_labels = 0usize;
     for mut element in parsed {
@@ -149,19 +151,49 @@ fn filter_and_number_with_screen(
     elements
 }
 
+/// Every `<node>` of a dump with its real XML parent index, unfiltered and unnumbered.
+fn parse_nodes_with_parents(xml: &str) -> (Vec<UiElement>, Vec<Option<usize>>) {
+    let mut parsed: Vec<UiElement> = Vec::new();
+    let mut parents: Vec<Option<usize>> = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut index = 0usize;
+    while let Some(offset) = xml[index..].find('<') {
+        let open = index + offset;
+        let rest = &xml[open..];
+        if let Some(after) = rest.strip_prefix("</node") {
+            let Some(end) = tag_end(xml, open) else {
+                break;
+            };
+            if after.starts_with(['>', ' ', '\t', '\n', '\r']) {
+                stack.pop();
+            }
+            index = end + 1;
+        } else if let Some(after) = rest.strip_prefix("<node") {
+            let Some(end) = tag_end(xml, open) else {
+                break;
+            };
+            if after.starts_with([' ', '\t', '\n', '\r', '>', '/']) {
+                let body = &xml[open + "<node".len()..end];
+                let self_closing = body.trim_end().ends_with('/');
+                let parent = stack.last().copied();
+                let my_index = parsed.len();
+                parsed.push(parse_node(body));
+                parents.push(parent);
+                if !self_closing {
+                    stack.push(my_index);
+                }
+            }
+            index = end + 1;
+        } else {
+            index = tag_end(xml, open).map_or(xml.len(), |end| end + 1);
+        }
+    }
+    (parsed, parents)
+}
+
 /// Every `<node>` of a dump, unfiltered and unnumbered.
 fn parse_nodes(xml: &str) -> Vec<UiElement> {
-    let mut parsed: Vec<UiElement> = Vec::new();
-    let mut index = 0usize;
-    while let Some(offset) = xml[index..].find("<node") {
-        let open = index + offset;
-        let Some(end) = tag_end(xml, open) else {
-            break;
-        };
-        parsed.push(parse_node(&xml[open + "<node".len()..end]));
-        index = end + 1;
-    }
-    parsed
+    parse_nodes_with_parents(xml).0
 }
 
 /// Screen size `(width, height)` in device pixels from a dump's root
@@ -770,6 +802,35 @@ mod tests {
         let loaded = parse_ui_xml(loaded_xml);
         assert!(!is_bare_webview_snapshot(&loaded));
         assert!(!is_bare_webview_snapshot(&[]));
+    }
+
+    #[test]
+    fn xml_overlay_sibling_controls_are_not_merged_into_list_row_behind_them() {
+        let xml = r#"<hierarchy rotation="0">
+  <node text="" class="android.widget.FrameLayout" clickable="false" enabled="true" bounds="[0,0][1280,2800]">
+    <node text="" class="androidx.recyclerview.widget.RecyclerView" clickable="false" scrollable="true" enabled="true" bounds="[0,200][1280,2800]">
+      <node text="" class="android.widget.FrameLayout" clickable="true" enabled="true" bounds="[40,2500][1240,2744]">
+        <node text="Old note" class="android.widget.TextView" clickable="false" enabled="true" bounds="[80,2530][800,2600]" />
+        <node text="1 attachment" class="android.widget.TextView" clickable="false" enabled="true" bounds="[80,2610][400,2680]" />
+      </node>
+    </node>
+    <node text="" class="android.widget.LinearLayout" clickable="false" enabled="true" bounds="[320,2500][960,2740]">
+      <node text="" content-desc="More" class="android.widget.ImageView" clickable="false" enabled="true" bounds="[360,2540][480,2700]" />
+      <node text="" content-desc="Typed note" class="android.widget.ImageView" clickable="false" enabled="true" bounds="[540,2520][740,2720]" />
+      <node text="" content-desc="Recordings" class="android.widget.ImageView" clickable="false" enabled="true" bounds="[800,2540][920,2700]" />
+    </node>
+  </node>
+</hierarchy>"#;
+        let elements = parse_ui_xml(xml);
+        let labels: Vec<&str> = elements
+            .iter()
+            .filter(|el| !el.label().is_empty())
+            .map(UiElement::label)
+            .collect();
+        assert_eq!(
+            labels,
+            vec!["Old note, 1 attachment", "More", "Typed note", "Recordings"]
+        );
     }
 
     #[test]

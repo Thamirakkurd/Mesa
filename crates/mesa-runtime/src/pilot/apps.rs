@@ -40,6 +40,7 @@ pub const KNOWN_APP_PACKAGES: &[(&str, &[&str])] = &[
             "com.google.android.youtube",
             "app.revanced.android.youtube",
             "app.rvx.android.youtube",
+            "app.morphe.android.youtube",
         ],
     ),
     ("youtube music", &["com.google.android.apps.youtube.music"]),
@@ -79,6 +80,22 @@ pub const KNOWN_APP_PACKAGES: &[(&str, &[&str])] = &[
     ),
     ("gmail", &["com.google.android.gm"]),
     ("maps", &["com.google.android.apps.maps"]),
+    ("google maps", &["com.google.android.apps.maps"]),
+    ("translate", &["com.google.android.apps.translate"]),
+    ("google translate", &["com.google.android.apps.translate"]),
+    ("keep", &["com.google.android.keep"]),
+    ("google keep", &["com.google.android.keep"]),
+    (
+        "notes",
+        &[
+            "com.hihonor.notepad",
+            "com.samsung.android.app.notes",
+            "com.google.android.keep",
+            "com.miui.notes",
+            "com.oneplus.note",
+            "com.coloros.note",
+        ],
+    ),
     ("calculator", &["com.google.android.calculator"]),
 ];
 
@@ -122,9 +139,25 @@ pub fn resolve_open_target(target: &str, packages: &[String]) -> Result<String, 
         if let Some(package) = candidates.iter().find(|package| installed(package)) {
             return Ok((*package).to_owned());
         }
-        // Every maker has its own camera, but nothing else is Facebook.
-        let own = ["camera", "files", "calculator"];
-        if !own.contains(&target.to_ascii_lowercase().as_str()) {
+        let lower = target.to_ascii_lowercase();
+        // Patched YouTube builds use custom prefixes (e.g. `app.morphe.android.youtube`)
+        // while still ending in `.youtube`; never match `youtube.music`.
+        if let Some(package) = (lower == "youtube")
+            .then(|| {
+                packages
+                    .iter()
+                    .filter(|package| {
+                        package_segments(&package.to_ascii_lowercase()).last() == Some("youtube")
+                    })
+                    .min_by_key(|package| package.len())
+            })
+            .flatten()
+        {
+            return Ok(package.clone());
+        }
+        // Every maker has its own camera/notes/files/calculator, but nothing else is Facebook.
+        let own = ["camera", "files", "calculator", "notes"];
+        if !own.contains(&lower.as_str()) {
             return Err(format!("App '{target}' is not installed."));
         }
     }

@@ -565,3 +565,49 @@ fn the_camera_of_any_maker_is_the_camera() {
     assert_eq!(opened.as_deref(), Ok("com.hihonor.camera"));
     assert!(resolve_open_target("facebook", &packages).is_err());
 }
+
+#[test]
+fn patched_youtube_and_google_apps_resolve_cleanly() {
+    let packages = [
+        "app.morphe.android.youtube",
+        "com.google.android.apps.youtube.music",
+        "com.google.android.apps.maps",
+        "app.organicmaps",
+        "com.google.android.apps.translate",
+        "com.hihonor.notepad",
+        "com.google.android.keep",
+    ]
+    .map(str::to_owned);
+    assert_eq!(
+        resolve_open_target("YouTube", &packages).as_deref(),
+        Ok("app.morphe.android.youtube")
+    );
+    assert_eq!(
+        resolve_open_target("Google Maps", &packages).as_deref(),
+        Ok("com.google.android.apps.maps")
+    );
+    assert_eq!(
+        resolve_open_target("Google Translate", &packages).as_deref(),
+        Ok("com.google.android.apps.translate")
+    );
+    assert_eq!(
+        resolve_open_target("Notes", &packages).as_deref(),
+        Ok("com.hihonor.notepad")
+    );
+    assert_eq!(
+        resolve_open_target("Google Keep", &packages).as_deref(),
+        Ok("com.google.android.keep")
+    );
+    // Custom patched YouTube forks ending in `.youtube` resolve without matching YouTube Music.
+    let fork = [
+        "app.custom.android.youtube",
+        "com.google.android.apps.youtube.music",
+    ]
+    .map(str::to_owned);
+    assert_eq!(
+        resolve_open_target("YouTube", &fork).as_deref(),
+        Ok("app.custom.android.youtube")
+    );
+    let only_music = ["com.google.android.apps.youtube.music"].map(str::to_owned);
+    assert!(resolve_open_target("YouTube", &only_music).is_err());
+}

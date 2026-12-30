@@ -376,6 +376,8 @@ struct RawNode {
     pw: bool,
     #[serde(default)]
     hi: bool,
+    #[serde(default)]
+    p: Option<i32>,
 }
 
 fn enabled() -> bool {
@@ -385,27 +387,34 @@ fn enabled() -> bool {
 fn parse_screen(json: &str) -> Result<Screen, String> {
     let raw: RawScreen =
         serde_json::from_str(json).map_err(|err| format!("unreadable screen: {err}"))?;
+    let has_tree = raw.nodes.iter().any(|node| node.p.is_some());
+    let mut parents = Vec::with_capacity(if has_tree { raw.nodes.len() } else { 0 });
     let elements = raw
         .nodes
         .into_iter()
-        .map(|node| UiElement {
-            ref_id: String::new(),
-            text: node.t,
-            content_desc: node.d,
-            resource_id: node.r,
-            class_name: node.c,
-            clickable: node.cl,
-            long_clickable: node.lc,
-            scrollable: node.sc,
-            focusable: node.fo,
-            enabled: node.en,
-            checkable: node.ck,
-            checked: node.ch,
-            selected: node.se,
-            focused: node.fc,
-            password: node.pw,
-            shows_hint: node.hi,
-            bounds: (node.b[0], node.b[1], node.b[2], node.b[3]),
+        .map(|node| {
+            if has_tree {
+                parents.push(node.p.and_then(|idx| usize::try_from(idx).ok()));
+            }
+            UiElement {
+                ref_id: String::new(),
+                text: node.t,
+                content_desc: node.d,
+                resource_id: node.r,
+                class_name: node.c,
+                clickable: node.cl,
+                long_clickable: node.lc,
+                scrollable: node.sc,
+                focusable: node.fo,
+                enabled: node.en,
+                checkable: node.ck,
+                checked: node.ch,
+                selected: node.se,
+                focused: node.fc,
+                password: node.pw,
+                shows_hint: node.hi,
+                bounds: (node.b[0], node.b[1], node.b[2], node.b[3]),
+            }
         })
         .collect();
     let activity = if raw.act.trim().is_empty() {
@@ -418,7 +427,12 @@ fn parse_screen(json: &str) -> Result<Screen, String> {
         width: raw.w,
         height: raw.h,
         tip: raw.tip,
-        elements: ui_tree::filter_and_number_elements(elements, raw.w, raw.h),
+        elements: ui_tree::filter_and_number_elements_with_parents(
+            elements,
+            has_tree.then_some(parents),
+            raw.w,
+            raw.h,
+        ),
     })
 }
 
@@ -461,6 +475,24 @@ mod tests {
     fn the_package_stands_in_for_an_unknown_activity() {
         let screen = parse_screen(r#"{"pkg":"com.app","act":""}"#).expect("screen");
         assert_eq!(screen.activity, "com.app");
+    }
+
+    #[test]
+    fn driver_parent_indices_keep_floating_buttons_separate_from_list_rows() {
+        let json = r#"{
+            "v": 7, "pkg": "com.hihonor.notepad", "act": "com.hihonor.notepad/.NotePadActivity",
+            "w": 1280, "h": 2800,
+            "nodes": [
+                {"p":-1,"c":"android.widget.FrameLayout","b":[40,2500,1240,2744],"cl":true,"en":true},
+                {"p":0,"t":"Old note","c":"android.widget.TextView","b":[80,2530,800,2600],"en":true},
+                {"p":-1,"d":"More","c":"android.widget.ImageView","b":[360,2540,480,2700],"en":true},
+                {"p":-1,"d":"Typed note","c":"android.widget.ImageView","b":[540,2520,740,2720],"en":true},
+                {"p":-1,"d":"Recordings","c":"android.widget.ImageView","b":[800,2540,920,2700],"en":true}
+            ]
+        }"#;
+        let screen = parse_screen(json).expect("screen");
+        let labels: Vec<&str> = screen.elements.iter().map(|el| el.label()).collect();
+        assert_eq!(labels, ["Old note", "More", "Typed note", "Recordings"]);
     }
 
     #[test]

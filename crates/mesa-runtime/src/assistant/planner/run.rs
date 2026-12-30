@@ -68,6 +68,11 @@ pub async fn run_planner(
     };
     if let Some(earlier) = replaced {
         state.record_exchange(earlier, NOT_FINISHED);
+        if let Some(app) = compact::named_app_in_task(earlier)
+            .filter(|_| compact::named_app_in_task(task).is_none())
+        {
+            state.note_fact(format!("App from interrupted request: {app}"));
+        }
     }
     let meant = state.spelled_out(task);
     let task = meant.as_deref().unwrap_or(task);
@@ -675,8 +680,18 @@ impl Run {
         if state.on_phone() {
             let can_act = ctx.mode != AssistantMode::Guide;
             let screen = state.compact(ctx);
+            let remembered = if state.noted.is_empty() {
+                String::new()
+            } else {
+                format!("Remembered: {}", state.noted.join(" | "))
+            };
             let mut progress = String::new();
-            for part in [description, &self.done_so_far(), self.feedback.trim()] {
+            for part in [
+                description,
+                &self.done_so_far(),
+                &remembered,
+                self.feedback.trim(),
+            ] {
                 if !part.trim().is_empty() {
                     progress.push_str(part.trim());
                     progress.push('\n');

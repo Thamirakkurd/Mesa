@@ -1302,3 +1302,205 @@ fn non_latin_questions_and_reply_language_hints() {
     );
     assert_eq!(reply_language_hint("open facebook"), None);
 }
+
+#[test]
+fn explicit_apps_and_in_settings_route_before_chrome_fallback() {
+    let idle = compact_screen(OWN_SHEET, &[], 1080, 2400);
+    let first_of = |screen: &CompactScreen, task: &str| {
+        plan_grammar(screen, true, task, "")
+            .lines()
+            .find(|line| line.starts_with("first ::="))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert_eq!(
+        first_of(
+            &idle,
+            "Check my free storage in Settings, then write it in a new note."
+        ),
+        "first ::= \"open storage settings\""
+    );
+    assert_eq!(
+        first_of(
+            &idle,
+            "Check my free storage in setting and then write it in a new note."
+        ),
+        "first ::= \"open storage settings\""
+    );
+    assert_eq!(
+        first_of(
+            &idle,
+            "In Google Maps, get walking directions to Erbil Citadel."
+        ),
+        "first ::= \"open google maps\""
+    );
+    assert_eq!(
+        first_of(
+            &idle,
+            "In Google Translate, translate good morning to French."
+        ),
+        "first ::= \"open google translate\""
+    );
+    assert_eq!(
+        first_of(
+            &idle,
+            "Search YouTube for piano music, open the second video, then pause it."
+        ),
+        "first ::= \"open youtube\""
+    );
+    // Already in Maps: do not re-force `open google maps`.
+    let maps = compact_screen(
+        "com.google.android.apps.maps/.M",
+        &[node(1, "EditText", "Search here", 500, 100)],
+        1080,
+        2400,
+    );
+    assert!(!first_of(
+        &maps,
+        "In Google Maps, get walking directions to Erbil Citadel."
+    )
+    .contains("\"open google maps\""));
+}
+
+#[test]
+fn multi_step_video_selection_and_typed_note_meaning_work() {
+    let results = compact_screen(
+        "app.morphe.android.youtube/.Results",
+        &[
+            node(1, "Button", "Sponsored - Buy now - play video", 500, 300),
+            node(
+                2,
+                "Button",
+                "Soft Piano 1 - 10 minutes - play video",
+                500,
+                600,
+            ),
+            node(
+                3,
+                "Button",
+                "Evening Piano 2 - 15 minutes - play video",
+                500,
+                900,
+            ),
+        ],
+        1080,
+        2400,
+    );
+    let grammar = plan_grammar(
+        &results,
+        true,
+        "Search YouTube for piano music, open the second video, then pause it.",
+        "Done: open youtube, type \"piano music\" into \"Search\", key enter.",
+    );
+    let first = grammar
+        .lines()
+        .find(|line| line.starts_with("first ::="))
+        .unwrap_or_default();
+    assert!(
+        first.contains("\"Evening\"") && first.contains("\" 15\""),
+        "{first}"
+    );
+
+    let notes = compact_screen(
+        "com.hihonor.notepad/.NotePadActivity",
+        &[
+            node(1, "Button", "Search", 975, 239),
+            node(2, "Button", "Typed note", 640, 2622),
+        ],
+        1280,
+        2800,
+    );
+    assert_eq!(notes.find("New note").map(|n| n.index), Some(2));
+}
+
+#[test]
+fn unfinished_reason_blocks_wrong_app_missing_write_and_unpaused_video() {
+    use std::collections::HashSet;
+
+    let chrome = compact_screen(
+        "com.android.chrome/.Main",
+        &[node(1, "Button", "Styra", 500, 500)],
+        1080,
+        2400,
+    );
+    let visited_chrome: HashSet<String> = ["com.android.chrome", "chrome"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let yt_task = "Search YouTube for piano music, open the second video, then pause it.";
+    let reason = unfinished_reason(
+        yt_task,
+        "com.android.chrome/.Main",
+        &chrome,
+        &visited_chrome,
+        ["Ran tap \"Styra\".".to_owned()].iter(),
+    )
+    .expect("chrome must not satisfy youtube task");
+    assert!(reason.contains("open youtube"), "{reason}");
+
+    let yt = compact_screen(
+        "app.morphe.android.youtube/.Watch",
+        &[node(1, "Button", "Pause", 500, 500)],
+        1080,
+        2400,
+    );
+    let visited_yt: HashSet<String> = ["app.morphe.android.youtube", "youtube"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let played = ["Ran play video \"Evening Piano 2\".".to_owned()];
+    let unpaused = unfinished_reason(
+        yt_task,
+        "app.morphe.android.youtube/.Watch",
+        &yt,
+        &visited_yt,
+        played.iter(),
+    )
+    .expect("must pause after playing");
+    assert!(unpaused.contains("key pause"), "{unpaused}");
+    let paused = [
+        "Ran play video \"Evening Piano 2\".".to_owned(),
+        "Ran key pause.".to_owned(),
+    ];
+    assert_eq!(
+        unfinished_reason(
+            yt_task,
+            "app.morphe.android.youtube/.Watch",
+            &yt,
+            &visited_yt,
+            paused.iter(),
+        ),
+        None
+    );
+
+    // Cross-app storage -> notes: must visit Notes and type outside search.
+    let settings = compact_screen(
+        "com.android.settings/.Storage",
+        &[node(1, "TextView", "168.39 GB free", 500, 400)],
+        1080,
+        2400,
+    );
+    let visited_settings: HashSet<String> = ["com.android.settings", "settings"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let storage_task = "Check my free storage in Settings, then write it in a new note.";
+    let need_notes = unfinished_reason(
+        storage_task,
+        "com.android.settings/.Storage",
+        &settings,
+        &visited_settings,
+        ["Ran open storage settings.".to_owned()].iter(),
+    )
+    .expect("must open notes");
+    assert!(need_notes.contains("open notes"), "{need_notes}");
+    assert_eq!(
+        extract_screen_notes(storage_task, &settings).as_deref(),
+        Some("168.39 GB free")
+    );
+
+    // Contextual delete recognizes both exact and ASR-homophone phrasing.
+    assert!(is_contextual_delete("Delete this note."));
+    assert!(is_contextual_delete("Delete these nodes."));
+    assert!(!is_contextual_delete("Open Notes"));
+}
