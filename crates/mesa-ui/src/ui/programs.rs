@@ -141,6 +141,9 @@ pub fn ProgramsPage(app: Signal<AppModel>, overlay: Signal<Overlay>) -> Element 
             if !all.problem.is_empty() {
                 p { class: "kit-note warn", role: "alert", "{all.problem}" }
             }
+            if !all.checking && !all.check_note.is_empty() {
+                p { class: "kit-note", role: "status", "{all.check_note}" }
+            }
             if needle.is_empty() {
                 {everything(app, overlay, &all, tools)}
             } else {
@@ -327,6 +330,24 @@ fn OpenRow(
     }
 }
 
+/// What people call the version: `7:9.1-3+b1` is 9.1.
+fn short(version: &str) -> &str {
+    let version = version.split_once(':').map_or(version, |(_, rest)| rest);
+    let end = version.find(['-', '+', '~']).unwrap_or(version.len());
+    &version[..end]
+}
+
+/// Keep full package numbers when shortening them would hide the update.
+fn version_labels(program: &Program) -> (&str, &str) {
+    let current = short(&program.version);
+    let newest = short(&program.newest);
+    if program.has_update() && !mesa_proto::compare_versions(newest, current).is_gt() {
+        (&program.version, &program.newest)
+    } else {
+        (current, newest)
+    }
+}
+
 #[component]
 fn ProgramRow(
     app: Signal<AppModel>,
@@ -336,15 +357,16 @@ fn ProgramRow(
 ) -> Element {
     let (id, wanted) = (program.id.clone(), program.id.clone());
     let has_update = program.has_update();
+    let (version, newest) = version_labels(&program);
     let sub = match program.is_there() {
         true => {
-            let new = has_update.then(|| format!(" · {} is new", program.newest));
+            let new = has_update.then(|| format!(" · {newest} is new"));
             let new = new.unwrap_or_default();
-            format!("{} · {}{new}", program.version, room(program.size_mb))
+            format!("{version} · {}{new}", room(program.size_mb))
         }
-        false if program.newest.is_empty() => program.about.clone(),
+        false if newest.is_empty() => program.about.clone(),
         // A version never stands alone in a line.
-        false => format!("{}\u{a0}· {}", program.about, program.newest),
+        false => format!("{}\u{a0}· {}", program.about, newest),
     };
     let action = match (program.is_there(), has_update) {
         (false, _) => "Install",
@@ -534,11 +556,11 @@ fn Hero(icon: IconName, text: String) -> Element {
 #[component]
 fn Facts(program: Program) -> Element {
     let mut facts = Vec::new();
-    let newest = program.newest.clone();
+    let (version, newest) = version_labels(&program);
     if program.is_there() {
-        facts.push(("Version", program.version.clone()));
+        facts.push(("Version", version.to_owned()));
         if program.has_update() {
-            facts.push(("Newest", newest));
+            facts.push(("Newest", newest.to_owned()));
         }
         facts.push(("On the phone", room(program.size_mb)));
         if !program.chip.is_empty() {
@@ -546,7 +568,7 @@ fn Facts(program: Program) -> Element {
         }
     } else {
         if !newest.is_empty() {
-            facts.push(("Version", format!("{newest}, the newest")));
+            facts.push(("Version", newest.to_owned()));
         }
         if program.download_mb > 0 {
             facts.push(("Download", format!("about {}", room(program.download_mb))));
@@ -715,8 +737,34 @@ pub fn close_pop_up(app: Signal<AppModel>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{concise_version, now, search_results, ubuntu_action, Now};
+    use super::{concise_version, now, search_results, short, ubuntu_action, version_labels, Now};
     use mesa_proto::{Program, ProgramWork, Programs, UbuntuState};
+
+    #[test]
+    fn versions_as_people_say_them() {
+        for (full, said) in [
+            ("5.3.1+dfsg-1", "5.3.1"),
+            ("7:9.1-3+b1", "9.1"),
+            ("4:26.8.4.1-1", "26.8.4.1"),
+            ("2021.01-14", "2021.01"),
+            ("6", "6"),
+        ] {
+            assert_eq!(short(full), said);
+        }
+    }
+
+    #[test]
+    fn labels_reveal_a_revision_update_but_keep_normal_versions_short() {
+        let mut program = Program {
+            version: "7:9.1-3+b1".into(),
+            newest: "7:9.1-3+b2".into(),
+            ..Program::default()
+        };
+        assert!(program.has_update());
+        assert_eq!(version_labels(&program), ("7:9.1-3+b1", "7:9.1-3+b2"));
+        program.newest = "7:9.2-1".into();
+        assert_eq!(version_labels(&program), ("9.1", "9.2"));
+    }
 
     #[test]
     fn a_package_hit_shows_the_installed_catalog_program_only_once() {

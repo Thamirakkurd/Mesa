@@ -8,9 +8,14 @@ godot_package() {
     local from=https://github.com/godotengine/godot-builds/releases tag version name at=/var/cache/mesa-godot
     install curl ca-certificates unzip > /dev/null 2>&1
     # The address of the newest release leads to one that ends with "4.8-stable".
-    tag=$(curl -fsSLI --retry 3 -o /dev/null -w '%{url_effective}' "$from/latest")
-    tag=${tag##*/} version=${tag%-stable}
-    [[ $version =~ ^[0-9.]+$ ]] || fail "Godot could not be downloaded. Is the phone online?"
+    if [ -n "${1:-}" ]; then
+        tag=$1-stable
+    else
+        tag=$(curl -fsSLI --retry 3 -o /dev/null -w '%{url_effective}' "$from/latest")
+        tag=${tag##*/}
+    fi
+    version=${tag%-stable}
+    [[ $version =~ ^[0-9]+(\.[0-9]+)*$ ]] || fail "Godot could not be downloaded. Is the phone online?"
     PACKAGE=$at.deb
     [ "$(dpkg-query -W -f='${Status} ${Version}' mesa-godot 2> /dev/null)" != "install ok installed $version" ] || { PACKAGE=mesa-godot; return; }
     name=Godot_v${tag}_linux.arm64

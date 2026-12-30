@@ -256,12 +256,9 @@ const ENTRIES: &[Entry] = &[
     },
 ];
 
-/// Programs that come from their makers, and the page that leads to the newest one: its address
-/// ends with the version, such as "4.8-stable".
-pub const MAKERS: [(&str, &str); 1] = [(
-    "mesa-godot",
-    "https://github.com/godotengine/godot-builds/releases/latest",
-)];
+/// Godot publishes its own ARM64 package. Bob needs a separate Mesa build.
+pub const GODOT_LATEST: &str = "https://github.com/godotengine/godot-builds/releases/latest";
+pub const BOB_LATEST: &str = "https://github.com/bndrwe/bob/releases/latest";
 
 /// Git smart-HTTP ref advertisement for Mesa's own repository: returns every release tag in one
 /// fast request without hitting the unauthenticated GitHub REST API rate limit.

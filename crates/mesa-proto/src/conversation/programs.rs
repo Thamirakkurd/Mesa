@@ -23,6 +23,9 @@ pub struct Programs {
     /// Currently checking upstream registries for newer versions.
     #[serde(default)]
     pub checking: bool,
+    /// Results of a manual check, including any sources that could not be reached.
+    #[serde(default)]
+    pub check_note: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,67 +58,78 @@ impl Program {
     }
 }
 
-/// Compare two short version strings (e.g. `"5.3.10"` vs `"5.3.9"`, `"4.8.1"` vs `"4.8"`).
-/// Dot-separated numeric parts are compared numerically with missing trailing zeros treated as 0.
+/// Plain release numbers ignore trailing zero components. Debian packages also
+/// have epochs, revisions and prerelease markers that must survive comparison.
 pub fn compare_versions(a: &str, b: &str) -> Ordering {
-    let mut a_parts = a.split('.');
-    let mut b_parts = b.split('.');
-    loop {
-        match (a_parts.next(), b_parts.next()) {
-            (None, None) => return Ordering::Equal,
-            (lhs, rhs) => {
-                let lhs = lhs.unwrap_or("0");
-                let rhs = rhs.unwrap_or("0");
-                let ord = match (lhs.parse::<u64>(), rhs.parse::<u64>()) {
-                    (Ok(l), Ok(r)) => l.cmp(&r),
-                    _ => compare_alnum(lhs, rhs),
-                };
-                if ord != Ordering::Equal {
-                    return ord;
+    if a.bytes()
+        .chain(b.bytes())
+        .all(|c| c.is_ascii_digit() || c == b'.')
+    {
+        let mut a = a.split('.');
+        let mut b = b.split('.');
+        loop {
+            match (a.next(), b.next()) {
+                (None, None) => return Ordering::Equal,
+                (x, y) => {
+                    let order = digits_cmp(x.unwrap_or(""), y.unwrap_or(""));
+                    if !order.is_eq() {
+                        return order;
+                    }
                 }
             }
         }
     }
+    // deb-version(7): compare the epoch, upstream version, then Debian revision.
+    fn parts(s: &str) -> (&str, &str, &str) {
+        let (epoch, rest) = s.split_once(':').unwrap_or(("0", s));
+        let (upstream, revision) = rest.rsplit_once('-').unwrap_or((rest, "0"));
+        (epoch, upstream, revision)
+    }
+    let (ae, av, ar) = parts(a);
+    let (be, bv, br) = parts(b);
+    digits_cmp(ae, be)
+        .then_with(|| part_cmp(av, bv))
+        .then_with(|| part_cmp(ar, br))
 }
 
-fn compare_alnum(a: &str, b: &str) -> Ordering {
-    let mut a = a;
-    let mut b = b;
+fn digits_cmp(a: &str, b: &str) -> Ordering {
+    let (a, b) = (a.trim_start_matches('0'), b.trim_start_matches('0'));
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+}
+
+fn part_cmp(mut a: &str, mut b: &str) -> Ordering {
+    // Tilde sorts before the end of a part. Letters precede punctuation.
+    fn weight(c: Option<u8>) -> i16 {
+        match c {
+            Some(b'~') => -1,
+            None | Some(b'0'..=b'9') => 0,
+            Some(c) if c.is_ascii_alphabetic() => i16::from(c),
+            Some(c) => i16::from(c) + 256,
+        }
+    }
+    fn digits(s: &str) -> (&str, &str) {
+        s.split_at(s.bytes().take_while(u8::is_ascii_digit).count())
+    }
     while !a.is_empty() || !b.is_empty() {
-        let (a_num, a_rest) = split_digits(a);
-        let (b_num, b_rest) = split_digits(b);
-        if !a_num.is_empty() || !b_num.is_empty() {
-            let ord = match (a_num.parse::<u64>(), b_num.parse::<u64>()) {
-                (Ok(l), Ok(r)) => l.cmp(&r),
-                _ => a_num.cmp(b_num),
-            };
-            if ord != Ordering::Equal {
-                return ord;
-            }
-            a = a_rest;
-            b = b_rest;
+        let x = weight(a.bytes().next());
+        let y = weight(b.bytes().next());
+        if x != y {
+            return x.cmp(&y);
+        }
+        if x != 0 {
+            a = &a[a.chars().next().unwrap().len_utf8()..];
+            b = &b[b.chars().next().unwrap().len_utf8()..];
             continue;
         }
-        let (a_txt, a_rest) = split_non_digits(a);
-        let (b_txt, b_rest) = split_non_digits(b);
-        let ord = a_txt.cmp(b_txt);
-        if ord != Ordering::Equal {
-            return ord;
+        let (left, rest_a) = digits(a);
+        let (right, rest_b) = digits(b);
+        let order = digits_cmp(left, right);
+        if !order.is_eq() {
+            return order;
         }
-        a = a_rest;
-        b = b_rest;
+        (a, b) = (rest_a, rest_b);
     }
     Ordering::Equal
-}
-
-fn split_digits(s: &str) -> (&str, &str) {
-    let idx = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
-    s.split_at(idx)
-}
-
-fn split_non_digits(s: &str) -> (&str, &str) {
-    let idx = s.find(|c: char| c.is_ascii_digit()).unwrap_or(s.len());
-    s.split_at(idx)
 }
 
 #[cfg(test)]
@@ -133,6 +147,22 @@ mod tests {
         assert_eq!(compare_versions("4.8", "4.8.0"), Ordering::Equal);
         assert_eq!(compare_versions("1.3.1", "1.3.3"), Ordering::Less);
         assert_eq!(compare_versions("26.3.3", "26.3.3"), Ordering::Equal);
+    }
+
+    #[test]
+    fn package_revisions_epochs_and_prereleases_count() {
+        for (old, new) in [
+            ("1.3.3", "1.4"),
+            ("5.3.1+dfsg-1", "5.3.1+dfsg-2"),
+            ("7:9.1-3+b9", "7:9.1-3+b10"),
+            ("1:10.0-1", "2:1.0-1"),
+            ("2.0~rc1-1", "2.0-1"),
+            ("2.0-1~bpo1", "2.0-1"),
+        ] {
+            assert_eq!(compare_versions(new, old), Ordering::Greater);
+            assert_eq!(compare_versions(old, new), Ordering::Less);
+        }
+        assert_eq!(compare_versions("0:1.0-0", "1.0"), Ordering::Equal);
     }
 
     #[test]

@@ -41,10 +41,10 @@ pub(super) struct ProgramsState {
     job: Option<Job>,
     number: u64,
     next: VecDeque<Task>,
-    newest: HashMap<String, String>,
+    versions: programs::VersionCheck,
     looked_at: Option<Instant>,
     looking: bool,
-    manual_check: bool,
+    report_count: bool,
     updated_at: u64,
     /// This picture becomes a 3D model as soon as the 3D maker is there.
     picture: Option<Picture>,
@@ -99,7 +99,7 @@ pub(crate) enum Told {
     News(u64, News),
     /// What it does now, and how far it is.
     Step(u64, String, u8),
-    Newest(Result<HashMap<String, String>, String>),
+    Newest(Result<programs::VersionCheck, String>),
     Found(Vec<Program>),
     /// How many megabytes the Ubuntu before takes.
     Before(u32),
@@ -237,6 +237,7 @@ impl Session {
         let step = tell.clone();
         let step =
             move |what: &str, percent: u8| step(Told::Step(number, what.to_owned(), percent));
+        let mut update_to = None;
         let what = match &task {
             // It looks itself how much room it needs: a part may be there from before.
             Task::Install(id) if id == shape::ID => "Downloading",
@@ -245,6 +246,9 @@ impl Session {
                 let program = self.program(id);
                 let needed = u64::from(program.download_mb + program.size_mb) * 1_000_000;
                 storage::check_room(&data, needed)?;
+                if program.has_update() {
+                    update_to = Some(program.newest.clone());
+                }
                 match program.is_there() {
                     true => "Updating",
                     false => "Installing",
@@ -282,7 +286,10 @@ impl Session {
                         programs::furnish(&data).map_err(|err| err.to_string())?;
                         let from = if is_new { BASE_PART } else { 0 };
                         step(what, from);
-                        let mut args = vec!["install".to_owned()];
+                        let mut args = match update_to {
+                            Some(version) => vec!["update".to_owned(), version],
+                            None => vec!["install".to_owned()],
+                        };
                         args.extend(programs::packages(&id));
                         let work = Work {
                             launcher: debian,
@@ -360,15 +367,16 @@ impl Session {
         match told {
             Told::Newest(result) => {
                 self.programs.looking = false;
-                self.programs.shown.checking = false;
-                let manual = std::mem::take(&mut self.programs.manual_check);
+                let manual = std::mem::take(&mut self.programs.shown.checking);
+                self.programs.report_count = manual && result.is_ok();
                 match result {
-                    Ok(newest) => {
-                        self.programs.looked_at = Some(Instant::now());
-                        self.programs.newest.extend(newest);
+                    Ok(check) => {
+                        self.programs.looked_at = check.failed.is_empty().then(Instant::now);
+                        self.programs.versions = check;
                     }
                     Err(err) => {
                         log::warn!("Programs version check failed: {err}");
+                        self.programs.looked_at = None;
                         if manual {
                             self.programs.shown.problem =
                                 "Could not check for updates. Is the phone online?".to_owned();
@@ -641,6 +649,7 @@ impl Session {
             ask.program = program;
         }
         state.shown.list = list;
+        state.shown.check_note = state.versions.note(&state.shown.list, state.report_count);
         state.shown.waiting = state.next.iter().map(|task| task.id().to_owned()).collect();
         if state.job.is_none() {
             state.shown.work = None;
@@ -692,24 +701,25 @@ impl Session {
             },
         };
         let first = entry.map_or(id, |entry| entry.packages[0]);
-        let version = |versions: &HashMap<String, String>| {
-            let version = versions.get(first).map(|full| programs::short(full));
-            version.unwrap_or_default().to_owned()
-        };
         // Debian brings some of them for others. Only what the user wanted counts.
         if let Some(mine) = mine {
-            program.version = version(installed);
+            program.version = installed.get(first).cloned().unwrap_or_default();
             program.size_mb = mine.size_mb;
             program.chip = programs::chip_of(self.shared.data_dir(), id);
         }
-        program.newest = version(&self.programs.newest);
+        program.newest = self
+            .programs
+            .versions
+            .available
+            .get(first)
+            .cloned()
+            .unwrap_or_default();
         program
     }
 
     fn look_for_versions(&mut self, force: bool) {
         let is_fresh = |at: Instant| at.elapsed() < LOOK_AGAIN;
         if force {
-            self.programs.manual_check = true;
             self.programs.shown.checking = true;
             self.programs.shown.problem.clear();
         }

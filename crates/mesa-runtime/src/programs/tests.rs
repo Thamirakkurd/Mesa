@@ -70,19 +70,6 @@ fn the_graphics_chip_as_people_know_it() {
 }
 
 #[test]
-fn versions_as_people_say_them() {
-    for (full, said) in [
-        ("5.3.1+dfsg-1", "5.3.1"),
-        ("7:9.1-3+b1", "9.1"),
-        ("4:26.8.4.1-1", "26.8.4.1"),
-        ("2021.01-14", "2021.01"),
-        ("6", "6"),
-    ] {
-        assert_eq!(short(full), said);
-    }
-}
-
-#[test]
 fn what_debian_says_about_its_packages() {
     let status = "Package: blender\nStatus: install ok installed\nVersion: 5.3.1+dfsg-1\n\n\
                   Package: gone\nStatus: deinstall ok config-files\nVersion: 1\n\n\
@@ -93,13 +80,13 @@ fn what_debian_says_about_its_packages() {
     assert_eq!(found["gimp"], "3.2.8-1");
 
     let answer = json!([
-        { "blender": { "unstable": { "5.3.0-1": {}, "5.3.1+dfsg-1": {} } } },
+        { "blender": { "unstable": { "5.3.0-1": {}, "5.3.1+dfsg-9": {}, "5.3.1+dfsg-10": {} } } },
         { "krita": { "unstable": { "1:5.3.5+dfsg-1": {} } } },
         { "kicad": { "unstable": { "9.0.1-1": {}, "10.0.9+dfsg-1": {} } } }
     ]);
     let newest = read_madison(&answer);
     assert_eq!(newest["krita"], "1:5.3.5+dfsg-1");
-    assert_eq!(newest["blender"], "5.3.1+dfsg-1");
+    assert_eq!(newest["blender"], "5.3.1+dfsg-10");
     assert_eq!(newest["kicad"], "10.0.9+dfsg-1");
     assert!(read_madison(&json!({})).is_empty());
     let page = "/godotengine/godot-builds/releases/tag/4.8.1-stable";
@@ -134,6 +121,88 @@ fn what_debian_says_about_its_packages() {
         Some("26.3.10")
     );
     assert_eq!(mesa_tags.len(), 2);
+}
+
+#[test]
+fn bob_is_only_offered_after_its_arm64_build_is_published() {
+    let mut check = VersionCheck {
+        bob_upstream: debian::bob_version_in("/Bndrwe/bob/releases/tag/v1.4"),
+        ..VersionCheck::default()
+    };
+    assert_eq!(check.bob_upstream.as_deref(), Some("1.4"));
+    for bad in [
+        "/releases/latest",
+        "/releases/tag/v1.4-rc1",
+        "/releases/tag/v1..4",
+    ] {
+        assert_eq!(debian::bob_version_in(bad), None);
+    }
+
+    let mut bob = by_id("bob").unwrap().program();
+    bob.version = "1.3.3".into();
+    let notice = |check: &VersionCheck, bob: &mesa_proto::Program| {
+        check.note(std::slice::from_ref(bob), true)
+    };
+    let refs = b"abcd refs/tags/bob-v1.3.3\n";
+    bob.newest = versions_from_refs(refs, &catalog::MESA_PACKAGES)["mesa-bob"].clone();
+    assert!(!bob.has_update());
+    assert!(notice(&check, &bob).contains("Bob 1.4"));
+    let refs = b"abcd refs/tags/bob-v1.3.3\n1234 refs/tags/bob-v1.4\n";
+    bob.newest = versions_from_refs(refs, &catalog::MESA_PACKAGES)["mesa-bob"].clone();
+    assert!(bob.has_update());
+    assert_eq!(notice(&check, &bob), "1 program update available.");
+    check.failed.push("Debian");
+    let partial = notice(&check, &bob);
+    assert!(partial.contains("1 program update") && partial.contains("Debian"));
+    bob.version = "1.4".into();
+    assert!(!bob.has_update());
+    assert!(!notice(&check, &bob).contains("No program updates"));
+    check.failed.clear();
+    assert_eq!(notice(&check, &bob), "No program updates found.");
+}
+
+#[test]
+fn an_already_installed_package_does_not_mask_a_failed_update() {
+    // Run the guest script with a stub apt and package database. Real dpkg
+    // compares the versions, but all package operations stay in the stub.
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path();
+    let tools = r#"
+say() { echo "@@ $*"; }
+fail() { say "fail $*"; exit 1; }
+apt() { [[ $1 != install || $result != failed ]]; }
+missing() { :; }
+mend() { return 1; }
+dpkg() { [[ $1 != --compare-versions ]] || command dpkg "$@"; }
+dpkg-query() { echo "$installed"; }
+"#;
+    fs::write(path.join("tools.sh"), tools).unwrap();
+    let script = include_str!("guest/apt.sh")
+        .replace("/usr/local/share/mesa", ".")
+        .replace("/var/lib/mesa", "./lib")
+        .replace("/var/cache/", "./cache/");
+    let run = |result: &str, version: &str| {
+        let output = std::process::Command::new("bash")
+            .current_dir(path)
+            .env("result", result)
+            .env("installed", version)
+            .args([
+                "-c",
+                &script,
+                "apt.sh",
+                "update",
+                "8:7.1.2.38+dfsg1-3",
+                "imagemagick",
+            ])
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let old = "8:7.1.2.38+dfsg1-2";
+    assert!(run("failed", old).contains("@@ fail Debian could not update"));
+    assert!(run("ok", old).contains("@@ fail imagemagick is still at"));
+    assert_eq!(run("ok", "8:7.1.2.38+dfsg1-3"), "@@ done\n");
+    assert_eq!(run("ok", "8:7.1.2.38+dfsg1-4"), "@@ done\n");
 }
 
 #[test]

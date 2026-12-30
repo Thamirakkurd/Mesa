@@ -15,7 +15,9 @@ mod work;
 
 pub use catalog::{by_command, by_id, known, program_id, Entry};
 pub use chip::of as chip_of;
-pub use debian::{ensure_debian, folder, installed, is_there, newest, packages, short, Kept};
+pub use debian::{
+    ensure_debian, folder, installed, is_there, newest, packages, Kept, VersionCheck,
+};
 pub use doors::{furnish, guide, write as write_doors};
 pub use runner::{serve, ProgramNeed, ProgramsPort};
 pub use work::{run as run_work, News, Work};

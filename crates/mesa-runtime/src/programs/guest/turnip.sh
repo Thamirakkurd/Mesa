@@ -5,9 +5,9 @@
 
 turnip_package() {
     local repo="https://github.com/Thamirakkurd/Mesa"
-    local version from name=turnip-linux-arm64.tar.gz at=/var/cache/mesa-turnip
+    local version=${1:-} from name=turnip-linux-arm64.tar.gz at=/var/cache/mesa-turnip
     install curl ca-certificates > /dev/null 2>&1
-    version=$(curl -fsSL --retry 3 "$repo.git/info/refs?service=git-upload-pack" |
+    [ -n "$version" ] || version=$(curl -fsSL --retry 3 "$repo.git/info/refs?service=git-upload-pack" |
         tr '\0\r' '\n\n' |
         sed -n 's#.* refs/tags/turnip-v\([0-9][0-9]*\(\.[0-9][0-9]*\)*\)$#\1#p' |
         sort -V | tail -n 1)

@@ -28,25 +28,38 @@ dpkg --configure -a
 what=$1
 shift
 case "$what" in
-install)
+install | update)
+    # Keep the version offered on the phone, even if a mirror still has the old one.
+    target=
+    if [ "$what" = update ]; then
+        target=$1
+        shift
+    fi
     apt update -qq || fail "The list of programs could not be downloaded. Is the phone online?"
     parts=("$@")
     if [ "$1" = mesa-godot ]; then
         . /usr/local/share/mesa/godot.sh
-        godot_package
+        godot_package "$target"
         parts[0]=$PACKAGE
     elif [ "$1" = mesa-bob ]; then
         . /usr/local/share/mesa/bob.sh
-        bob_package
+        bob_package "$target"
         parts[0]=$PACKAGE
     elif [ "$1" = mesa-turnip ]; then
         . /usr/local/share/mesa/turnip.sh
-        turnip_package
+        turnip_package "$target"
         parts[0]=$PACKAGE
     fi
-    insist install "${parts[@]}"
+    install_status=0
+    insist install "${parts[@]}" || install_status=$?
     rm -f /var/cache/mesa-godot* /var/cache/mesa-bob* /var/cache/mesa-turnip*
+    [ "$install_status" = 0 ] || fail "Debian could not $what $1. Try again."
     [ -z "$(missing "$@")" ] || fail "Debian could not install $(missing "$@" | tr '\n' ' ')"
+    if [ -n "$target" ]; then
+        installed=$(dpkg-query -W -f='${Version}' "$1")
+        dpkg --compare-versions "$installed" ge "$target" ||
+            fail "$1 is still at $installed. Version $target may not have reached the download server yet. Try again later."
+    fi
     # Tried now, the first picture does not have to wait for it.
     case "$1" in
     mesa-turnip) mesa-chip again > /dev/null ;;

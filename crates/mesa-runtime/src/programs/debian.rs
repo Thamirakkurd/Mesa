@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use mesa_proto::{compare_versions, Program};
 use serde::{Deserialize, Serialize};
 
 use super::catalog;
@@ -189,94 +190,142 @@ pub fn is_there(data: &Path, command: &str) -> bool {
     is_name && places.iter().any(is_in)
 }
 
-/// The newest versions of these packages that Debian has, those of external makers,
-/// and Mesa's own tagged releases (`mesa-bob`, `mesa-turnip`).
-///
-/// Each source is queried independently so an outage in one (e.g. Debian Madison) never hides
-/// updates from the others.
-pub async fn newest(packages: &[String]) -> Result<HashMap<String, String>, String> {
+/// Only versions Mesa can install go into the package list. Bob publishes
+/// source releases before Mesa's ARM64 job can build them.
+#[derive(Debug, Default)]
+pub struct VersionCheck {
+    pub available: HashMap<String, String>,
+    pub failed: Vec<&'static str>,
+    pub bob_upstream: Option<String>,
+}
+
+impl VersionCheck {
+    pub fn note(&self, list: &[Program], report_count: bool) -> String {
+        let mut notes = Vec::new();
+        let updates = list.iter().filter(|p| p.has_update()).count();
+        if report_count && updates > 0 {
+            notes.push(match updates {
+                1 => "1 program update available.".to_owned(),
+                n => format!("{n} program updates available."),
+            });
+        }
+        if !self.failed.is_empty() {
+            notes.push(format!(
+                "Could not check {}. Try again.",
+                self.failed.join(", ")
+            ));
+        }
+        let bob = list.iter().find(|p| p.id == "bob" && p.is_there());
+        if let (Some(latest), Some(bob)) = (&self.bob_upstream, bob) {
+            if !bob.newest.is_empty()
+                && compare_versions(latest, &bob.newest).is_gt()
+                && compare_versions(latest, &bob.version).is_gt()
+            {
+                notes.push(format!(
+                    "Bob {latest} is out. Mesa’s ARM64 package isn’t available yet."
+                ));
+            }
+        }
+        if report_count && notes.is_empty() {
+            return "No program updates found.".to_owned();
+        }
+        notes.join(" ")
+    }
+}
+
+/// Query each source independently. A slow Debian mirror must not cause
+/// subsequent checks to time out, or a partial check to look complete.
+pub async fn newest(packages: &[String]) -> Result<VersionCheck, String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(30))
         .user_agent("Mesa-Android")
         .build()
         .map_err(|err| err.to_string())?;
-    let mut found = HashMap::new();
-    let mut any_ok = false;
-    let mut last_err: Option<String> = None;
-
     let debian_packages: Vec<&str> = packages
         .iter()
         .map(String::as_str)
         .filter(|pkg| {
             *pkg != shape::COMMAND
-                && !catalog::MAKERS.iter().any(|(name, _)| name == pkg)
+                && *pkg != "mesa-godot"
                 && !catalog::MESA_PACKAGES.iter().any(|(name, _)| name == pkg)
         })
         .collect();
-    if !debian_packages.is_empty() {
+    let madison = async {
+        if debian_packages.is_empty() {
+            return Ok(HashMap::new());
+        }
         let query = [
             ("package", debian_packages.join(" ")),
             ("s", "unstable".to_owned()),
             ("a", "arm64,all".to_owned()),
             ("f", "json".to_owned()),
         ];
-        match async {
-            let answer = client.get(MADISON).query(&query).send().await?;
-            answer.error_for_status()?.json::<serde_json::Value>().await
-        }
-        .await
-        {
-            Ok(json) => {
-                found.extend(read_madison(&json));
-                any_ok = true;
-            }
-            Err(err) => {
-                log::warn!("Debian madison: {err}");
-                last_err = Some(err.to_string());
-            }
-        }
-    }
-
-    for (package, page) in catalog::MAKERS {
-        let answer = client.head(page).send().await;
-        match answer {
-            Ok(answer) => {
-                any_ok = true;
-                match version_in(answer.url().path()) {
-                    Some(version) => {
-                        found.insert(package.to_owned(), version);
-                    }
-                    None => log::warn!("{page} leads to no version"),
-                }
-            }
-            Err(err) => {
-                log::warn!("{package}: {err}");
-                last_err = Some(err.to_string());
-            }
-        }
-    }
-
-    match async {
+        let answer = client.get(MADISON).query(&query).send().await?;
+        let json = answer
+            .error_for_status()?
+            .json::<serde_json::Value>()
+            .await?;
+        Ok::<_, reqwest::Error>(read_madison(&json))
+    };
+    let mesa = async {
         let answer = client.get(catalog::MESA_REFS).send().await?;
-        answer.error_for_status()?.bytes().await
-    }
-    .await
-    {
-        Ok(body) => {
-            found.extend(versions_from_refs(&body, &catalog::MESA_PACKAGES));
-            any_ok = true;
+        let refs = answer.error_for_status()?.bytes().await?;
+        Ok::<_, reqwest::Error>(versions_from_refs(&refs, &catalog::MESA_PACKAGES))
+    };
+    let (debian, builds, godot, bob) = tokio::join!(
+        madison,
+        mesa,
+        release_path(&client, catalog::GODOT_LATEST),
+        release_path(&client, catalog::BOB_LATEST),
+    );
+    let mut check = VersionCheck::default();
+    match debian {
+        Ok(versions) if !versions.is_empty() || debian_packages.is_empty() => {
+            check.available.extend(versions);
         }
-        Err(err) => {
-            log::warn!("Mesa release tags: {err}");
-            last_err = Some(err.to_string());
+        _ => check.failed.push("Debian"),
+    }
+    if let Ok(versions) = builds {
+        check.available.extend(versions);
+    }
+    for (package, name) in [("mesa-bob", "Bob"), ("mesa-turnip", "Turnip")] {
+        if !check.available.contains_key(package) {
+            check.failed.push(name);
         }
     }
-
-    if any_ok {
-        Ok(found)
+    if let Some(version) = godot.as_deref().and_then(version_in) {
+        check.available.insert("mesa-godot".to_owned(), version);
     } else {
-        Err(last_err.unwrap_or_else(|| "Could not check for updates".to_owned()))
+        check.failed.push("Godot");
     }
+    // This is informational. A failed upstream lookup must never block an
+    // available ARM64 update, or advertise a source-only release as installable.
+    check.bob_upstream = bob.as_deref().and_then(bob_version_in);
+    if check.available.is_empty() {
+        Err("Could not check for updates".to_owned())
+    } else {
+        Ok(check)
+    }
+}
+
+async fn release_path(client: &reqwest::Client, page: &str) -> Option<String> {
+    let reply = client
+        .head(page)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status);
+    match reply {
+        Ok(response) => Some(response.url().path().to_owned()),
+        Err(err) => {
+            log::warn!("{page}: {err}");
+            None
+        }
+    }
+}
+
+pub(super) fn bob_version_in(path: &str) -> Option<String> {
+    let version = path.rsplit_once("/releases/tag/v")?.1;
+    is_plain_version(version).then(|| version.to_owned())
 }
 
 /// `/godotengine/godot-builds/releases/tag/4.8-stable` is 4.8.
@@ -307,9 +356,9 @@ pub(super) fn versions_from_refs(
             if !is_plain_version(version) {
                 continue;
             }
-            let replace = found.get(*package).is_none_or(|prev| {
-                mesa_proto::compare_versions(version, prev) == std::cmp::Ordering::Greater
-            });
+            let replace = found
+                .get(*package)
+                .is_none_or(|prev| compare_versions(version, prev) == std::cmp::Ordering::Greater);
             if replace {
                 found.insert((*package).to_owned(), version.to_owned());
             }
@@ -339,19 +388,12 @@ pub(super) fn read_madison(answer: &serde_json::Value) -> HashMap<String, String
         // so `"9.1-1"` would otherwise beat `"10.0-1"`).
         let highest = versions
             .flat_map(|release| release.keys())
-            .max_by(|a, b| mesa_proto::compare_versions(short(a), short(b)).then_with(|| a.cmp(b)));
+            .max_by(|a, b| compare_versions(a, b));
         if let Some(version) = highest {
             found.insert(package.clone(), version.clone());
         }
     }
     found
-}
-
-/// What people call the version: `7:9.1-3+b1` is 9.1.
-pub fn short(version: &str) -> &str {
-    let version = version.split_once(':').map_or(version, |(_, rest)| rest);
-    let end = version.find(['-', '+', '~']).unwrap_or(version.len());
-    &version[..end]
 }
 
 /// Which packages belong to a program. Those that are not in the catalog have its own name.

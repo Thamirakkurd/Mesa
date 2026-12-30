@@ -13,17 +13,19 @@ on:
       - 'scripts/build-bob.sh'
       - '.github/workflows/bob.yml'
   schedule:
-    # Check daily for new upstream bndrwe/bob releases so Mesa Programs sees them automatically.
-    - cron: '0 6 * * *'
+    # Avoid the top of the hour. A release only appears in Programs after its ARM64 build.
+    - cron: '17 */2 * * *'
   workflow_dispatch:
     inputs:
       version:
-        description: 'Upstream bndrwe/bob version (e.g. 1.3.3), or "latest" for newest release, or empty for bob-pins.env'
+        description: 'Upstream bndrwe/bob version (e.g. 1.4), or "latest" for newest release, or empty for bob-pins.env'
         required: false
         default: 'latest'
 
 permissions:
   contents: write
+
+concurrency: bob-arm64
 
 jobs:
   build-bob:
@@ -63,8 +65,10 @@ jobs:
           fi
           tag="bob-v${version}"
           skip="false"
-          if [[ "$EVENT_NAME" == "schedule" ]] && gh release view "$tag" >/dev/null 2>&1; then
-            echo "Release $tag already exists; nothing to build."
+          # Recover a partial upload instead of leaving phones with a broken update.
+          if [[ "$EVENT_NAME" == "schedule" ]] && gh release view "$tag" --json assets,isDraft \
+            --jq 'select(.isDraft == false) | [.assets[] | select(.size > 0) | .name] | contains(["bob-linux-arm64","SHA256SUMS.txt","bob-LICENSE.txt"])' | grep -qx true; then
+            echo "Release $tag is complete, nothing to build."
             skip="true"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
