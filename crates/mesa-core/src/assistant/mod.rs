@@ -11,6 +11,7 @@ pub mod compact;
 pub mod draw;
 pub mod flow;
 pub mod game;
+pub mod gui_owl;
 pub mod intents;
 pub mod lens;
 pub mod locked;

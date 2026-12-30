@@ -10,12 +10,20 @@ use tokio_util::sync::CancellationToken;
 use super::frame_ring::ScreenFrame;
 use super::planner::PlannerModel;
 
+/// Clean screenshot max edge for native screenshot-coordinate GUI models.
+/// On a 1280x2800 screen this yields 410x896 (~364 Qwen3-VL tokens): legible
+/// small text (status bar battery %, labels) while keeping 4K context headroom.
+pub const NATIVE_GUI_EDGE: u32 = 896;
+
 #[derive(Clone, Default)]
 pub struct ScreenInput {
     /// The model takes pictures.
     pub direct: bool,
     /// The model runs on this phone.
     pub local: bool,
+    /// Native screenshot-coordinate GUI agent (e.g. GUI-Owl-1.5) expecting raw
+    /// screenshots and `<tool_call>` mobile_use actions instead of compact DSL.
+    pub native_gui: bool,
     /// It opens a picture as a file, which takes seconds: only when the list of controls
     /// cannot answer.
     pub sparing: bool,
@@ -196,11 +204,30 @@ impl ScreenInput {
             ..Observation::default()
         }
     }
+
+    /// Observe the current screen as a clean, unannotated screenshot for native
+    /// coordinate-grounding GUI agents (no Set-of-Mark boxes covering icons/text).
+    pub async fn observe_raw(&self, frame: Option<ScreenFrame>, edge: u32) -> Observation {
+        let Some(frame) = frame else {
+            return Observation::default();
+        };
+        if !self.direct {
+            return Observation::default();
+        }
+        Observation {
+            frame: shrink_quality(frame, edge, 84).await,
+            ..Observation::default()
+        }
+    }
 }
 
 /// Thumbnailing runs off the session thread. Preserve the source aspect ratio
 /// and actual JPEG dimensions, including for previews with a rotated display.
-async fn shrink(mut frame: ScreenFrame, edge: u32) -> Option<ScreenFrame> {
+async fn shrink(frame: ScreenFrame, edge: u32) -> Option<ScreenFrame> {
+    shrink_quality(frame, edge, 80).await
+}
+
+async fn shrink_quality(mut frame: ScreenFrame, edge: u32, quality: u8) -> Option<ScreenFrame> {
     if frame.width.max(frame.height) <= edge {
         return Some(frame);
     }
@@ -208,7 +235,7 @@ async fn shrink(mut frame: ScreenFrame, edge: u32) -> Option<ScreenFrame> {
         let image = image::load_from_memory_with_format(&frame.jpeg, ImageFormat::Jpeg).ok()?;
         let small = image.thumbnail(edge, edge);
         let mut jpeg = Vec::new();
-        JpegEncoder::new_with_quality(&mut jpeg, 80)
+        JpegEncoder::new_with_quality(&mut jpeg, quality)
             .encode_image(&small)
             .ok()?;
         frame.width = small.width();
@@ -314,6 +341,7 @@ pub(crate) mod tests {
         let mut route = ScreenInput {
             direct: true,
             local: true,
+            native_gui: false,
             sparing: false,
             reader: Some(Arc::new(Reader)),
         };

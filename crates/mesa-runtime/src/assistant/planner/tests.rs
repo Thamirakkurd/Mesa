@@ -2786,3 +2786,134 @@ async fn contextual_delete_checks_more_menu_instead_of_backing_out() {
         "expected Safety Gate Confirm on Delete: {events:?}"
     );
 }
+
+fn native_gui_state() -> PlannerState {
+    PlannerState::with_screen(ScreenInput {
+        direct: true,
+        local: true,
+        native_gui: true,
+        sparing: false,
+        reader: None,
+    })
+}
+
+#[tokio::test]
+async fn native_gui_owl_runs_screenshot_coordinate_loop_and_records_history() {
+    let phone = ScriptedPhone::new([
+        (OWN_SHEET, Vec::new()),
+        (
+            "com.android.settings/.Settings",
+            vec![node(1, "TextView", "Display & brightness")],
+        ),
+        (
+            "com.android.settings/.Display",
+            vec![node(1, "TextView", "Sleep, After 5 minutes")],
+        ),
+    ]);
+    let model = MockModel::new([
+        "Action: Open Settings.\n<tool_call>\n{\"name\":\"mobile_use\",\"arguments\":{\"action\":\"open\",\"text\":\"Settings\"}}\n</tool_call>",
+        "Action: Tap Display & brightness.\n<tool_call>\n{\"name\":\"mobile_use\",\"arguments\":{\"action\":\"click\",\"coordinate\":[500,250]}}\n</tool_call>",
+        "Action: Report battery and timeout.\n<tool_call>\n{\"name\":\"mobile_use\",\"arguments\":{\"action\":\"answer\",\"text\":\"Battery is 47% and screen timeout is 5 minutes.\"}}\n</tool_call>",
+    ]);
+    let (outcome, events) = run_on(
+        &phone,
+        &model,
+        &mut native_gui_state(),
+        "Check my battery percentage and screen timeout in Settings.",
+    )
+    .await;
+    assert_eq!(outcome.status().label, "Done", "{events:?}");
+    assert_eq!(
+        *phone.executed.lock().unwrap(),
+        ["open Settings", "tap 540 600"]
+    );
+    assert!(
+        events.iter().any(|ev| matches!(
+            ev,
+            PlannerEvent::Done(text) if text == "Battery is 47% and screen timeout is 5 minutes."
+        )),
+        "{events:?}"
+    );
+    let prompts = model.prompts.lock().unwrap();
+    assert!(
+        prompts[0].contains("mobile_use") && prompts[0].contains("1000x1000"),
+        "expected native mobile_use system prompt: {}",
+        prompts[0]
+    );
+    assert!(
+        prompts[1].contains("Step 1: Open Settings."),
+        "expected clean Action note in Previous actions: {}",
+        prompts[1]
+    );
+    assert!(
+        prompts[2].contains("Step 2: Tap Display & brightness."),
+        "expected cumulative Previous actions: {}",
+        prompts[2]
+    );
+    assert!(
+        phone.pictures.load(Ordering::SeqCst) >= 3,
+        "expected a fresh screenshot on every native GUI turn"
+    );
+}
+
+#[tokio::test]
+async fn native_gui_owl_blocks_taps_on_own_sheet_and_retries_malformed_tool_call() {
+    let phone = ScriptedPhone::new([
+        (OWN_SHEET, Vec::new()),
+        (
+            "com.google.android.apps.translate/.Main",
+            vec![node(1, "TextView", "Translate anything")],
+        ),
+    ]);
+    let model = MockModel::new([
+        // Turn 1: wrongly tries to click Mesa's own overlay -> refused without tapping!
+        "Action: Click Google Translate.\n<tool_call>{\"name\":\"mobile_use\",\"arguments\":{\"action\":\"click\",\"coordinate\":[500,500]}}</tool_call>",
+        // Turn 2: forgets <tool_call> -> reprompted with FORMAT_RETRY_HINT!
+        "I will open Google Translate now.",
+        // Turn 3: recovers with valid open tool call!
+        "Action: Open Google Translate.\n<tool_call>{\"name\":\"mobile_use\",\"arguments\":{\"action\":\"open\",\"text\":\"Google Translate\"}}</tool_call>",
+        // Turn 4: visually clicks non-EditText input & types directly without compact refusal!
+        "Action: Type text.\n<tool_call>{\"name\":\"mobile_use\",\"arguments\":{\"action\":\"type\",\"coordinate\":[500,300],\"text\":\"where is the train station\"}}</tool_call>",
+        "Action: Finish.\n<tool_call>{\"name\":\"mobile_use\",\"arguments\":{\"action\":\"answer\",\"text\":\"駅はどこですか？\"}}</tool_call>",
+    ]);
+    let (outcome, events) = run_on(
+        &phone,
+        &model,
+        &mut native_gui_state(),
+        "Open Google Translate and translate where is the train station to Japanese.",
+    )
+    .await;
+    assert_eq!(outcome.status().label, "Done", "{events:?}");
+    assert_eq!(
+        *phone.executed.lock().unwrap(),
+        [
+            "open Google Translate",
+            "tap 540 720",
+            "wait 250",
+            "type \"where is the train station\"",
+        ]
+    );
+    let prompts = model.prompts.lock().unwrap();
+    assert!(
+        prompts[1].contains("Mesa Assistant overlay is in front"),
+        "{}",
+        prompts[1]
+    );
+    assert!(prompts[2].contains("could not be parsed"), "{}", prompts[2]);
+}
+
+#[tokio::test]
+async fn native_gui_owl_still_enforces_safety_gate_on_risky_coordinate_click() {
+    let mut delete_btn = node(1, "Button", "Delete");
+    delete_btn.cx = 540;
+    delete_btn.cy = 1200;
+    let phone = ScriptedPhone::new([("com.notes/.Editor", vec![delete_btn])]);
+    let model = MockModel::new([
+        "Action: Tap Delete.\n<tool_call>{\"name\":\"mobile_use\",\"arguments\":{\"action\":\"click\",\"coordinate\":[500,500]}}</tool_call>",
+    ]);
+    let (outcome, events) =
+        run_on(&phone, &model, &mut native_gui_state(), "Delete this note.").await;
+    assert_eq!(outcome.status().label, "Stopped", "{events:?}");
+    assert_eq!(*phone.confirms.lock().unwrap(), ["tap \"Delete\""]);
+    assert!(phone.executed.lock().unwrap().is_empty());
+}

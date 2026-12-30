@@ -523,6 +523,17 @@ impl PlannerState {
         self.screen.local
     }
 
+    /// Whether a local screenshot-coordinate GUI agent (e.g. GUI-Owl-1.5) plans
+    /// this run using its native `<tool_call>` mobile_use format.
+    pub(super) fn native_gui(&self) -> bool {
+        self.screen.local && self.screen.native_gui && self.screen.direct
+    }
+
+    /// Whether this run uses Mesa's compact text-only UI-tree label DSL.
+    pub(super) fn uses_compact(&self) -> bool {
+        self.on_phone() && !self.native_gui()
+    }
+
     /// The screen as an on-phone model sees it.
     fn compact(&self, ctx: &PlannerContext<'_>) -> compact::CompactScreen {
         let (width, height) = ctx.size();
@@ -533,7 +544,7 @@ impl PlannerState {
 
     /// Take in a fresh reading of the screen.
     fn see(&mut self, activity: &str, elements: Vec<ElementNode>) {
-        if self.on_phone() {
+        if self.uses_compact() {
             let labels = elements.iter().flat_map(|el| [&el.text, &el.content_desc]);
             let numbers = labels.flat_map(|label| compact::numbers(label));
             self.numbers.extend(numbers.map(str::to_owned));
@@ -572,7 +583,7 @@ impl PlannerState {
     /// A number in this answer that the model cannot have read anywhere. Small models
     /// make up versions and prices when they do not find them.
     fn invented(&self, answer: &str, task: &str) -> Option<String> {
-        if !self.on_phone() || self.pictured {
+        if !self.uses_compact() || self.pictured {
             return None;
         }
         let earlier = self.earlier();
@@ -587,11 +598,11 @@ impl PlannerState {
     /// "Turn it off again" with the name of what the last task turned on.
     /// "More" with the way of the last scrolling.
     fn spelled_out(&self, task: &str) -> Option<String> {
-        if let Some(wish) = scroll::wish(task, self.scrolled).filter(|_| self.on_phone()) {
+        if let Some(wish) = scroll::wish(task, self.scrolled).filter(|_| self.uses_compact()) {
             return Some(wish.to_string());
         }
         let last = self.history.iter().rev().find(|turn| turn.is_user)?;
-        compact::spelled_out(task, &last.text).filter(|_| self.on_phone())
+        compact::spelled_out(task, &last.text).filter(|_| self.uses_compact())
     }
 
     /// The last exchange in one line, for follow-ups such as "the next one".

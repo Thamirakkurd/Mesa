@@ -301,6 +301,7 @@ impl super::Session {
         let mut screen = ScreenInput {
             local,
             direct: !local && reads_pictures && !self.assistant.settings.describe_only,
+            native_gui: false,
             sparing: cli.is_some(),
             reader: None,
         };
@@ -309,6 +310,7 @@ impl super::Session {
         };
         if local && engine.request.model_file == model {
             screen.direct = true;
+            screen.native_gui = mesa_core::assistant::gui_owl::is_gui_owl_model(model);
         }
         // Never spawn a separate cold SmolVLM sidecar `LocalLlmService::new()`:
         // direct vision models receive Set-of-Mark screenshots directly, and

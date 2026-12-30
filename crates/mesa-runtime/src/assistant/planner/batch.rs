@@ -90,7 +90,7 @@ pub(super) struct Batch {
     done: Vec<String>,
     last_say: String,
     acted: bool,
-    no_change: bool,
+    pub(super) no_change: bool,
     /// The screen may differ from the one the model saw.
     moved: bool,
     /// The items the model saw. Its numbers only ever refer to these.
@@ -216,6 +216,29 @@ impl Batch {
         self.finish()
     }
 
+    /// Run pre-parsed commands (for native GUI-VLM `<tool_call>` replies) through
+    /// the same safety, confirmation, settle and DryRun/Guide pipeline.
+    pub async fn run_cmds(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        cmds: Vec<AssistantCmd>,
+        on_event: Sink<'_>,
+    ) -> TurnResult {
+        self.seen = state.grounder.elements().to_vec();
+        self.page = state.compact(ctx);
+        for cmd in cmds {
+            if ctx.cancel.is_cancelled() {
+                break;
+            }
+            let raw = cmd.to_canonical();
+            if let Some(result) = self.exec_cmd(ctx, state, cmd, &raw, on_event).await {
+                return result;
+            }
+        }
+        self.finish()
+    }
+
     /// Run one ready-made command for this task, such as a learned step.
     pub async fn single(
         ctx: &PlannerContext<'_>,
@@ -271,6 +294,18 @@ impl Batch {
                 return None;
             }
         };
+        self.exec_cmd(ctx, state, cmd, line, on_event).await
+    }
+
+    /// Run one parsed command. `Some` ends the reply early.
+    async fn exec_cmd(
+        &mut self,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        cmd: AssistantCmd,
+        line: &str,
+        on_event: Sink<'_>,
+    ) -> Option<TurnResult> {
         self.commands += 1;
         for (line, err) in std::mem::take(&mut self.rejected) {
             self.reject(&line, err, on_event);
@@ -289,7 +324,15 @@ impl Batch {
             }
         }
         self.submitted &= matches!(cmd, AssistantCmd::PressKey { .. });
-        if needs_a_page(&cmd) {
+        let touches_own_sheet = state.native_gui()
+            && matches!(
+                cmd,
+                AssistantCmd::Tap { .. }
+                    | AssistantCmd::DoubleTap { .. }
+                    | AssistantCmd::LongPress { .. }
+                    | AssistantCmd::Swipe { .. }
+            );
+        if needs_a_page(&cmd) || touches_own_sheet {
             self.refresh_if_moved(ctx, state).await;
             // An app that was just opened shows nothing yet, for a moment.
             let deadline = Instant::now() + OPEN_TIMEOUT;
@@ -302,8 +345,13 @@ impl Batch {
                 self.refresh(ctx, state).await;
             }
             if state.grounder.last_activity() == OWN_SHEET {
-                // It would type into the box the user gives tasks in.
-                let reason = "No app is open here. Open one first.".to_owned();
+                // Never tap or type into Mesa's own Assistant sheet.
+                let reason = if state.native_gui() {
+                    "Mesa Assistant overlay is in front. Do not tap it; use action=\"open\" with the app name first."
+                        .to_owned()
+                } else {
+                    "No app is open here. Open one first.".to_owned()
+                };
                 return Some(self.replan(reason, on_event));
             }
         }
@@ -334,6 +382,12 @@ impl Batch {
             }
             AssistantCmd::Search { text } => self.search(ctx, state, text, on_event).await,
             AssistantCmd::TypeText { text } => {
+                // Native GUI-VLMs click the target input visually first; never
+                // redirect or refuse typing with compact UI-tree heuristics.
+                if state.native_gui() {
+                    let cmd = AssistantCmd::TypeText { text };
+                    return self.act(ctx, state, cmd, None, on_event).await;
+                }
                 // Without a cursor, choose the box the user most likely means.
                 self.refresh_if_moved(ctx, state).await;
                 // A box that was just tapped takes a moment to get the cursor.
@@ -365,7 +419,7 @@ impl Batch {
                 }
                 let unfocused = !has_cursor(state);
                 // On a page the model has not seen, a search field is hardly what it meant.
-                let unseen = self.acted && state.on_phone();
+                let unseen = self.acted && state.uses_compact();
                 let into = named(ctx, state, |screen| {
                     let place = screen.text_box();
                     place.filter(|place| !(unseen && place.search)).cloned()
@@ -374,7 +428,7 @@ impl Batch {
                 if let Some(field) = self.search_field(ctx, state, into.as_ref()) {
                     return self.submit(ctx, state, field, text, false, on_event).await;
                 }
-                if into.is_none() && unfocused && state.on_phone() {
+                if into.is_none() && unfocused && state.uses_compact() {
                     let keys = compact::keys_for(&text, state.grounder.elements());
                     let keys = keys.map(|keys| keys.into_iter().cloned().collect::<Vec<_>>());
                     if let Some(keys) = keys {
@@ -402,10 +456,10 @@ impl Batch {
                         Some(self.finish())
                     }
                     // Many apps have only a button that leads to their search box.
-                    None if unfocused && state.on_phone() && searches() => {
+                    None if unfocused && state.uses_compact() && searches() => {
                         self.search(ctx, state, text, on_event).await
                     }
-                    None if unfocused && state.on_phone() && lists_controls(state) => {
+                    None if unfocused && state.uses_compact() && lists_controls(state) => {
                         state.note_fact(format!("To write: {text}"));
                         let reason = match compact::next_app(
                             &self.task,
@@ -430,7 +484,7 @@ impl Batch {
                 self.submitted = false;
                 None
             }
-            AssistantCmd::PressKey { key } if key == "ENTER" && state.on_phone() => {
+            AssistantCmd::PressKey { key } if key == "ENTER" && state.uses_compact() => {
                 // The results may have come while the model was thinking.
                 self.refresh(ctx, state).await;
                 if let Some(reason) = enters_nothing(state) {
@@ -439,7 +493,7 @@ impl Batch {
                 let cmd = AssistantCmd::PressKey { key };
                 self.act(ctx, state, cmd, None, on_event).await
             }
-            AssistantCmd::Scroll { .. } if state.on_phone() => {
+            AssistantCmd::Scroll { .. } if state.uses_compact() => {
                 match scroll::wish(&self.task, None) {
                     Some(wish) => self.scroll(ctx, state, wish, on_event).await,
                     None => self.act(ctx, state, cmd, None, on_event).await,
@@ -531,7 +585,7 @@ impl Batch {
                 .as_deref(),
             Some("type" | "write")
         );
-        if !state.on_phone() || only_types {
+        if !state.uses_compact() || only_types {
             return None;
         }
         named(ctx, state, |screen| {
@@ -735,7 +789,7 @@ impl Batch {
                 | AssistantCmd::Clock(_)
                 | AssistantCmd::PressKey { .. }
         );
-        if self.compared || leaves || !state.on_phone() || state.reread >= MAX_REREADS {
+        if self.compared || leaves || !state.uses_compact() || state.reread >= MAX_REREADS {
             return false;
         }
         self.compared = true;
@@ -756,10 +810,13 @@ impl Batch {
         summary: String,
         on_event: Sink<'_>,
     ) -> Option<TurnResult> {
+        if state.native_gui() {
+            return self.done(summary, on_event);
+        }
         if self.acted {
             let fresh = !self.moved || self.refresh(ctx, state).await;
             let page = state.compact(ctx);
-            if state.on_phone() && !(fresh && compact::same_page(&self.page, &page)) {
+            if state.uses_compact() && !(fresh && compact::same_page(&self.page, &page)) {
                 // Written before the model saw this page, so it was a guess.
                 return Some(self.finish());
             }
@@ -776,7 +833,7 @@ impl Batch {
                     let reason = format!("{} was not changed yet. Tap {}.", page.name, button.name);
                     return Some(self.replan(reason, on_event));
                 }
-                SwitchCheck::Missing if state.on_phone() && !state.pictured => {
+                SwitchCheck::Missing if state.uses_compact() && !state.pictured => {
                     let known = compact::turned(&self.task)
                         .filter(|name| settings_page(name).is_some() && !self.opened(name));
                     let way = match known {
@@ -788,7 +845,7 @@ impl Batch {
                 }
                 _ => {}
             }
-            if state.on_phone() {
+            if state.uses_compact() {
                 let steps = self.before.iter().chain(&self.done);
                 if let Some(reason) = compact::unfinished_reason(
                     &self.task,
@@ -808,11 +865,11 @@ impl Batch {
             }
         }
         let steps = self.before.iter().chain(&self.done);
-        if state.on_phone() && compact::changed_nothing(&self.task, steps) {
+        if state.uses_compact() && compact::changed_nothing(&self.task, steps) {
             let reason = "Nothing was changed yet. Do it first.".to_owned();
             return self.doubt(state, reason, summary, on_event);
         }
-        if state.on_phone() && still_typed(state).is_some() {
+        if state.uses_compact() && still_typed(state).is_some() {
             let reason = "The search has not started yet. Tap one of the suggestions.".to_owned();
             return self.doubt(state, reason, summary, on_event);
         }
@@ -852,7 +909,7 @@ impl Batch {
         state: &mut PlannerState,
         on_event: Sink<'_>,
     ) -> Option<TurnResult> {
-        if !state.on_phone() || state.looked_down >= MAX_LOOKS_DOWN {
+        if !state.uses_compact() || state.looked_down >= MAX_LOOKS_DOWN {
             return None;
         }
         if !self.scroll_list(ctx, state, Way::Down).await {
@@ -936,15 +993,15 @@ impl Batch {
             },
         };
         if let Some(control) = target.as_ref().filter(|_| taps(&cmd)) {
-            if state.on_phone() && compact::strays_to_account(&self.task, control) {
+            if state.uses_compact() && compact::strays_to_account(&self.task, control) {
                 let reason = "The task does not ask for an account. Do not sign in.".to_owned();
                 return Some(self.replan(reason, on_event));
             }
-            if state.on_phone() && compact::strays_to_voice(&self.task, control) {
+            if state.uses_compact() && compact::strays_to_voice(&self.task, control) {
                 let reason = "That button makes the app listen. Write search \"text\" instead.";
                 return Some(self.replan(reason.to_owned(), on_event));
             }
-            if compact::would_undo(&self.task, control) {
+            if !state.native_gui() && compact::would_undo(&self.task, control) {
                 self.done.push(match compact::is_switch(&control.role) {
                     true => format!("{} is already set.", label(control)),
                     false => format!("{:?} would undo it.", label(control)),
@@ -961,7 +1018,9 @@ impl Batch {
         }
         // Protect contextual delete tasks ("delete this note") from backing out of the open
         // item onto a list of other items before checking the item's overflow menu (`More`).
-        if state.on_phone() && compact::is_contextual_delete(&self.task) && !state.checked_overflow
+        if state.uses_compact()
+            && compact::is_contextual_delete(&self.task)
+            && !state.checked_overflow
         {
             let leaving_item = matches!(&cmd, AssistantCmd::PressKey { key } if key == "BACK")
                 || target
@@ -986,7 +1045,7 @@ impl Batch {
         }
         // Preserve compact key values from the screen we are leaving when switching apps.
         if let Some(facts) =
-            (state.on_phone() && matches!(&cmd, AssistantCmd::Open { .. }) && !self.page.idle)
+            (state.uses_compact() && matches!(&cmd, AssistantCmd::Open { .. }) && !self.page.idle)
                 .then(|| compact::extract_screen_notes(&self.task, &self.page))
                 .flatten()
         {
@@ -1087,7 +1146,7 @@ impl Batch {
                 // "Open shorts" may mean a tab of the app that is open.
                 if let AssistantCmd::Open { target } = &cmd {
                     let tab = named(ctx, state, |screen| screen.find(target).cloned());
-                    if let Some(tab) = tab.filter(|_| state.on_phone()) {
+                    if let Some(tab) = tab.filter(|_| state.uses_compact()) {
                         let tap = AssistantCmd::TapElement { index: tab.index };
                         let end = Box::pin(self.act(ctx, state, tap, Some(tab), on_event)).await;
                         return Some(end.unwrap_or_else(|| self.finish()));
@@ -1115,7 +1174,7 @@ impl Batch {
             .last()
             .is_some_and(|step| step.starts_with("Ran tap"));
         let had = self.page.find(target).is_some_and(|item| !item.input);
-        if !state.on_phone() || self.turned_back || self.done.len() != 1 || !tapped || !had {
+        if !state.uses_compact() || self.turned_back || self.done.len() != 1 || !tapped || !had {
             return None;
         }
         self.turned_back = true;
@@ -1250,7 +1309,7 @@ impl Batch {
         if let Some(found) = self.find_below(ctx, state, label).await {
             return Ok(found);
         }
-        if state.on_phone() && !state.checked_overflow {
+        if state.uses_compact() && !state.checked_overflow {
             let page = state.compact(ctx);
             if let Some(more) = compact::overflow_button(&page) {
                 return Err(format!(
@@ -1488,7 +1547,7 @@ fn at_home(state: &PlannerState) -> bool {
 /// can be written: that would be lost.
 fn steps_back(ctx: &PlannerContext<'_>, state: &PlannerState) -> bool {
     let writes = named(ctx, state, |screen| screen.text_box().cloned()).is_some();
-    state.on_phone() && !state.stepped && !writes && !ctx.cancel.is_cancelled()
+    state.uses_compact() && !state.stepped && !writes && !ctx.cancel.is_cancelled()
 }
 
 /// The words that were searched for, while they still stand in the address bar of a browser
@@ -1552,7 +1611,7 @@ fn enters_nothing(state: &PlannerState) -> Option<String> {
 /// Where a phone number or an e-mail address belongs, when the cursor is in another box. A
 /// model that was asked to change Sara's number wrote it over her name.
 fn better_box(state: &PlannerState, text: &str) -> Option<ElementNode> {
-    let names = compact::box_names(text).filter(|_| state.on_phone())?;
+    let names = compact::box_names(text).filter(|_| state.uses_compact())?;
     let here = state.grounder.focused().filter(|el| el.is_text_input())?;
     let there = compact::box_called(names, state.grounder.elements())?;
     (there.index != here.index && !compact::is_box_called(names, here)).then(|| there.clone())

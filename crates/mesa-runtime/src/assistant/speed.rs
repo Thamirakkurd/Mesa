@@ -8,7 +8,9 @@ use serde_json::{json, Value};
 pub(super) fn tune(body: &mut Value, url: &str, name: &str, local: bool, careful: bool) -> bool {
     let name = name.trim_start_matches("models/").to_ascii_lowercase();
     if local {
-        body["max_tokens"] = json!(160);
+        // Native GUI-VLM tool calls (`careful = true`) include an Action sentence +
+        // JSON block or a multi-sentence answer, so give them extra headroom.
+        body["max_tokens"] = json!(if careful { 256 } else { 160 });
         // Commands have one right answer, so sampling only adds mistakes.
         body["temperature"] = json!(0);
         body["cache_prompt"] = json!(true);
@@ -154,7 +156,10 @@ mod tests {
         tune(&mut body, "https://custom.test", "gpt-5.4", false, false);
         assert_eq!(body, json!({"stream":true}));
         tune(&mut body, "", "my.gguf", true, false);
+        assert_eq!(body["max_tokens"], 160);
         assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
+        tune(&mut body, "", "GUI-Owl-1.5.gguf", true, true);
+        assert_eq!(body["max_tokens"], 256);
     }
 
     #[test]

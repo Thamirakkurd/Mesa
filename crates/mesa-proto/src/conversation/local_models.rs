@@ -28,7 +28,12 @@ pub enum ModelFileKind {
 /// Tell what a file is for by its name, which is how these files are published.
 pub fn model_file_kind(name: &str) -> ModelFileKind {
     let lower = name.to_ascii_lowercase();
-    if lower.starts_with("mmproj") || lower.ends_with(".mmproj.gguf") {
+    if lower.starts_with("mmproj")
+        || lower.ends_with(".mmproj.gguf")
+        || lower.contains(".mmproj-")
+        || lower.contains("-mmproj-")
+        || lower.contains("-mmproj.")
+    {
         ModelFileKind::Projector
     } else if booster_mark(&lower).is_some() {
         ModelFileKind::Booster
@@ -394,6 +399,14 @@ mod tests {
     fn extras_are_never_offered_as_chat_models() {
         assert_eq!(
             model_file_kind("model.mmproj.gguf"),
+            ModelFileKind::Projector
+        );
+        assert_eq!(
+            model_file_kind("GUI-Owl-1.5-4B-Instruct.mmproj-Q8_0.gguf"),
+            ModelFileKind::Projector
+        );
+        assert_eq!(
+            model_file_kind("GUI-Owl-1.5-4B-Instruct-mmproj-f16.gguf"),
             ModelFileKind::Projector
         );
         assert!(is_chat_model("LFM3-1.7B-QAD-Q4_0.gguf"));

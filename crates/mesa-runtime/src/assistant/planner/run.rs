@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 
 use mesa_core::assistant::commands::AssistantCmd;
 use mesa_core::assistant::locked::LOCKED;
-use mesa_core::assistant::{clock, compact, in_words, memory, scroll, ActionEdge, ElementNode};
+use mesa_core::assistant::{
+    clock, compact, gui_owl, in_words, memory, scroll, ActionEdge, ElementNode,
+};
 use mesa_proto::{AssistantMode, AssistantStatus};
 use tokio::sync::mpsc;
 
@@ -22,11 +24,14 @@ use super::{
     FAST_FRAME_FRESH, OPEN_TIMEOUT, OWN_SHEET, STREAK_STOP, STREAK_WARN, WALL_CAP,
 };
 use crate::assistant::frame_ring::ScreenFrame;
-use crate::assistant::screen::Observation;
+use crate::assistant::screen::{Observation, NATIVE_GUI_EDGE};
 use crate::pilot::hands::HandsError;
 
 /// After this many replies that did not work out, the model may think longer.
 const TROUBLES: u32 = 2;
+/// How many times a native GUI-VLM reply with missing/malformed `<tool_call>`
+/// is re-prompted with a format hint before giving up.
+const MAX_GUI_PARSE_RETRIES: u32 = 2;
 /// Most earlier steps told to the model.
 const MAX_STEPS_TOLD: usize = 30;
 /// The same as [`WALL_CAP`] for a drawing, which nobody expects at once.
@@ -82,6 +87,8 @@ pub async fn run_planner(
         goal: memory::normalize_goal_template(task),
         started: Instant::now(),
         actions: Vec::new(),
+        gui_steps: Vec::new(),
+        gui_parse_retries: 0,
         feedback: String::new(),
         replayed: HashSet::new(),
         problem: String::new(),
@@ -276,6 +283,10 @@ struct Run {
     started: Instant,
     /// Everything done so far, in words.
     actions: Vec<String>,
+    /// Native GUI-VLM `Action:` notes, fed back in `Previous actions:`.
+    gui_steps: Vec<String>,
+    /// Consecutive unparseable `<tool_call>` replies in native GUI mode.
+    gui_parse_retries: u32,
     /// What the model should know about its last turn.
     feedback: String,
     /// Learned steps already used, so none runs twice in a task.
@@ -355,6 +366,7 @@ impl Run {
         let began = Instant::now();
         let mut route = state.screen.clone();
         route.direct &= ctx.device.accepts_vision();
+        let native_gui = route.local && route.native_gui && route.direct;
         // Pixels already in hand, taken after the last action.
         let ready = ctx.screen_frame().filter(|frame| {
             frame.seq > state.last_action_seq && frame.captured_at.elapsed() <= FAST_FRAME_FRESH
@@ -366,8 +378,9 @@ impl Run {
             && ctx.mode == AssistantMode::Guide
             && !state.show_numbers
             && ready.is_some();
-        // A cloud vision model always gets a picture, so fetch it alongside.
-        let eager = route.direct && !route.local && !route.sparing;
+        // Cloud vision models and native screenshot-coordinate GUI models always
+        // need a screenshot on every turn, so fetch it alongside the UI tree.
+        let eager = route.direct && (!route.local || native_gui) && !route.sparing;
         let controls = async {
             if image_only {
                 (String::new(), Vec::new())
@@ -424,11 +437,13 @@ impl Run {
         if let Some(end) = self.direct(turn, ctx, state, on_event).await {
             return end;
         }
-        if let Some(end) = self.reached(ctx, state, on_event) {
-            return Turn::End(end);
-        }
-        if let Some(turn) = self.replay(ctx, state, on_event).await {
-            return turn;
+        if !native_gui {
+            if let Some(end) = self.reached(ctx, state, on_event) {
+                return Turn::End(end);
+            }
+            if let Some(turn) = self.replay(ctx, state, on_event).await {
+                return turn;
+            }
         }
         if state.show_numbers {
             let badges = som_overlay_items(state.grounder.elements(), width, height);
@@ -437,31 +452,39 @@ impl Run {
             }
         }
 
-        // Everyone else works from the control list. A picture costs an
-        // on-phone model seconds, so it is only taken when the list cannot answer.
+        // Native GUI-VLMs need a clean screenshot on every turn; other on-phone
+        // models work from the control list and only take a picture when needed.
         let zoom = state.pending_zoom.take();
-        let wants_picture = !own_sheet
-            && (eager
-                || zoom.is_some()
-                || state.grounder.elements().is_empty()
-                || asks_for_visual(&self.task));
+        let wants_picture = if native_gui {
+            true
+        } else {
+            !own_sheet
+                && (eager
+                    || zoom.is_some()
+                    || state.grounder.elements().is_empty()
+                    || asks_for_visual(&self.task))
+        };
         if !wants_picture {
             frame = None;
         } else if frame.is_none() {
             frame = ctx.fresh_screen_frame(state.last_action_seq).await;
         }
         let seen = if frame.is_some() {
-            route
-                .observe_som(
-                    frame,
-                    state.grounder.elements(),
-                    width,
-                    height,
-                    zoom,
-                    &self.task,
-                    &ctx.cancel,
-                )
-                .await
+            if native_gui {
+                route.observe_raw(frame, NATIVE_GUI_EDGE).await
+            } else {
+                route
+                    .observe_som(
+                        frame,
+                        state.grounder.elements(),
+                        width,
+                        height,
+                        zoom,
+                        &self.task,
+                        &ctx.cancel,
+                    )
+                    .await
+            }
         } else {
             Observation::default()
         };
@@ -477,6 +500,22 @@ impl Run {
         }
         let picture = seen.frame;
         let had_picture = picture.is_some();
+        if native_gui {
+            let prompt = self.native_gui_prompt(ctx, state, own_sheet);
+            log::info!(
+                "assistant: turn {turn} native_gui=true items={} picture={had_picture} prompt_chars={} screen_ms={}",
+                state.grounder.elements().len(),
+                prompt.system.len() + prompt.user.len(),
+                began.elapsed().as_millis()
+            );
+            self.feedback.clear();
+            self.questions += 1;
+            state.pictured |= had_picture;
+            self.page = state.compact(ctx).text;
+            return self
+                .turn_native_gui(turn, ctx, state, prompt, picture, on_event)
+                .await;
+        }
         let prompt = self.prompt(
             turn,
             ctx,
@@ -570,6 +609,122 @@ impl Run {
         }
     }
 
+    fn native_gui_prompt(
+        &self,
+        ctx: &PlannerContext<'_>,
+        state: &PlannerState,
+        own_sheet: bool,
+    ) -> PlannerPrompt {
+        let can_act = ctx.mode != AssistantMode::Guide;
+        let earlier = state.earlier_for(&self.task);
+        let user = gui_owl::user_prompt(
+            &self.task,
+            &self.gui_steps,
+            &earlier,
+            &self.feedback,
+            can_act,
+            own_sheet,
+        );
+        PlannerPrompt {
+            system: gui_owl::SYSTEM_PROMPT.to_owned(),
+            history: Vec::new(),
+            user,
+            grammar: None,
+            careful: true,
+        }
+    }
+
+    async fn turn_native_gui(
+        &mut self,
+        turn: u32,
+        ctx: &PlannerContext<'_>,
+        state: &mut PlannerState,
+        prompt: PlannerPrompt,
+        picture: Option<ScreenFrame>,
+        on_event: &mut (dyn FnMut(PlannerEvent) + Send),
+    ) -> Turn {
+        let asked = Instant::now();
+        let had_picture = picture.is_some();
+        let mut raw = String::new();
+        let reply_res = {
+            let mut on_delta = |chunk: &str| raw.push_str(chunk);
+            ctx.model
+                .stream_structured(prompt, picture, &mut on_delta)
+                .await
+        };
+        if ctx.cancel.is_cancelled() {
+            return Turn::End(End::Paused);
+        }
+        if let Err(err) = reply_res {
+            if had_picture && state.supports_vision() && looks_like_image_rejection(&err) {
+                state.disable_vision();
+                on_event(PlannerEvent::Notice(
+                    "Image rejected. Switching to the UI tree.".to_owned(),
+                ));
+                return Turn::Next;
+            }
+            if err.contains(crate::local_llm::STOPPED) && !self.restarted {
+                log::warn!("assistant: the model was stopped, asking it again");
+                self.restarted = true;
+                return Turn::Next;
+            }
+            return Turn::End(End::Error(format!("model error: {err}")));
+        }
+
+        let (width, height) = ctx.size();
+        let parsed = match gui_owl::parse_reply(&raw, width, height) {
+            Ok(parsed) => {
+                self.gui_parse_retries = 0;
+                parsed
+            }
+            Err(err) => {
+                log::info!(
+                    "assistant: turn {turn} native_gui parse_err={err} reply_ms={}",
+                    asked.elapsed().as_millis()
+                );
+                if ctx.mode == AssistantMode::Guide
+                    && !raw.contains("<tool_call>")
+                    && !raw.trim().is_empty()
+                {
+                    let reply = raw.trim().to_owned();
+                    on_event(PlannerEvent::Reply(reply.clone()));
+                    state.record_exchange(&self.task, &reply);
+                    return Turn::End(End::Answered);
+                }
+                if self.gui_parse_retries < MAX_GUI_PARSE_RETRIES {
+                    self.gui_parse_retries += 1;
+                    self.feedback.push_str(gui_owl::FORMAT_RETRY_HINT);
+                    self.feedback.push('\n');
+                    return Turn::Next;
+                }
+                return Turn::End(End::Stopped(format!("Could not parse GUI action: {err}")));
+            }
+        };
+
+        let mut batch = Batch::for_task(&self.task);
+        batch.before.clone_from(&self.actions);
+        let result = batch.run_cmds(ctx, state, parsed.commands, on_event).await;
+        log::info!(
+            "assistant: turn {turn} native_gui steps={} reply_ms={} action={:?}",
+            batch.commands,
+            asked.elapsed().as_millis(),
+            parsed.action_note
+        );
+        if !parsed.action_note.is_empty() {
+            let mut step = parsed.action_note;
+            if batch.no_change {
+                step.push_str(" (no visible screen change)");
+            }
+            self.gui_steps.push(step);
+        }
+        let answer = Answer {
+            batch,
+            result,
+            reply: Ok(raw),
+        };
+        self.conclude(turn, ctx, state, answer, on_event)
+    }
+
     /// Finish as soon as the page shows that the task is done.
     fn reached(
         &self,
@@ -577,7 +732,7 @@ impl Run {
         state: &mut PlannerState,
         on_event: &mut (dyn FnMut(PlannerEvent) + Send),
     ) -> Option<End> {
-        if !state.on_phone() || ctx.mode != AssistantMode::Act {
+        if !state.uses_compact() || ctx.mode != AssistantMode::Act {
             return None;
         }
         let pressed = self.actions.last().and_then(|step| {
@@ -886,23 +1041,25 @@ impl Run {
             }
             TurnResult::Denied => Turn::End(denied()),
             TurnResult::Continue { completed, issues } => {
-                if let ([step], [_]) = (&batch.lines[..], &completed[..]) {
-                    if self.questions == 1 && compact::was_everything(&self.task, step) {
-                        // Nothing on the screen shows that it is set.
-                        if let Some(clock) = clock::of_step(step) {
-                            on_event(PlannerEvent::Done(clock.done()));
+                if !state.native_gui() {
+                    if let ([step], [_]) = (&batch.lines[..], &completed[..]) {
+                        if self.questions == 1 && compact::was_everything(&self.task, step) {
+                            // Nothing on the screen shows that it is set.
+                            if let Some(clock) = clock::of_step(step) {
+                                on_event(PlannerEvent::Done(clock.done()));
+                            }
+                            state.record_exchange(&self.task, &completed[0]);
+                            return Turn::End(End::Done);
                         }
-                        state.record_exchange(&self.task, &completed[0]);
-                        return Turn::End(End::Done);
                     }
-                }
-                if let ([step], Some(problem)) = (&batch.lines[..], not_installed(&issues)) {
-                    // Nothing else can open it, and looking for its name would only lead
-                    // somewhere else.
-                    if self.actions.is_empty() && compact::was_everything(&self.task, step) {
-                        on_event(PlannerEvent::Done(problem.to_owned()));
-                        state.record_exchange(&self.task, problem);
-                        return Turn::End(End::Done);
+                    if let ([step], Some(problem)) = (&batch.lines[..], not_installed(&issues)) {
+                        // Nothing else can open it, and looking for its name would only lead
+                        // somewhere else.
+                        if self.actions.is_empty() && compact::was_everything(&self.task, step) {
+                            on_event(PlannerEvent::Done(problem.to_owned()));
+                            state.record_exchange(&self.task, problem);
+                            return Turn::End(End::Done);
+                        }
                     }
                 }
                 if !issues.trim().is_empty() {

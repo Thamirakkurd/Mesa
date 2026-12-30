@@ -72,6 +72,23 @@ impl PlannerState {
 
     /// Let the model read the current screen. An unchanged screen costs nothing.
     pub async fn read_ahead(&mut self, idle: &Idle<'_>) {
+        if self.native_gui() {
+            const NATIVE_PREFIX: &str = "Please generate the next move according to the UI screenshot, instruction and previous actions.";
+            if self.ahead.read == NATIVE_PREFIX {
+                return;
+            }
+            idle.model
+                .read_ahead(PlannerPrompt {
+                    system: mesa_core::assistant::gui_owl::SYSTEM_PROMPT.to_owned(),
+                    history: Vec::new(),
+                    user: NATIVE_PREFIX.to_owned(),
+                    grammar: None,
+                    careful: true,
+                })
+                .await;
+            self.ahead.read = NATIVE_PREFIX.to_owned();
+            return;
+        }
         let screen = match self.screen_now(idle).await {
             Some(screen) => screen,
             // The long part that never changes can be read without knowing the screen.
@@ -98,6 +115,9 @@ impl PlannerState {
     /// Work out the reply to what the user has said so far.
     pub async fn think_ahead(&mut self, idle: &Idle<'_>, words: &str) {
         self.ahead.reply = None;
+        if self.native_gui() {
+            return;
+        }
         let Some(screen) = self.screen_now(idle).await else {
             return;
         };
