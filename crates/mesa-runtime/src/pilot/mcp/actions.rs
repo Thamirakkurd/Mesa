@@ -41,6 +41,8 @@ pub(super) enum Action {
     Wait(u64),
     /// Open an app, or wait until something is on the screen: a tool plus its arguments.
     Step { tool: &'static str, args: Value },
+    /// A short phrase for the person holding the phone.
+    ShowText(super::prompt::Prompt),
     /// Watch for a visual cue and send at most one gesture locally.
     React(super::reaction::Reaction),
 }
@@ -81,6 +83,16 @@ fn parse_action(item: &Value, inherited: &[(&str, Option<&Value>)]) -> Result<Ac
     let (Some((key, value)), None) = (entries.next(), entries.next()) else {
         return Err("must have exactly one key naming the action".to_owned());
     };
+    if key == "show_text" {
+        if inherited[0].1.and_then(Value::as_u64).unwrap_or(0) != 0 {
+            return Err("show_text is available on the main display only".to_owned());
+        }
+        let args = match value {
+            Value::String(text) => json!({"text": text}),
+            _ => value.clone(),
+        };
+        return super::prompt::Prompt::parse(&args).map(Action::ShowText);
+    }
     if key == "react" {
         return super::reaction::Reaction::parse(value).map(Action::React);
     }
@@ -117,7 +129,7 @@ fn parse_action(item: &Value, inherited: &[(&str, Option<&Value>)]) -> Result<Ac
     }
     if !ACTION_TOOLS.contains(&key.as_str()) {
         return Err(format!(
-            "unknown action {key}; use one of {}, launch_app, wait_for, wait",
+            "unknown action {key}; use one of {}, show_text, launch_app, wait_for, wait, react",
             ACTION_TOOLS.join(", ")
         ));
     }

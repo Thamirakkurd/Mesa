@@ -30,6 +30,7 @@ interface FrameSink {
 class MesaService : Service() {
     private lateinit var keeper: SessionKeeper
     private lateinit var pilotNotifier: PilotProgressNotifier
+    private val pilotText = PilotText(this)
     private val speechLock = Any()
     private var speechConn: ServiceConnection? = null
     private val shapeLock = Any()
@@ -207,6 +208,7 @@ class MesaService : Service() {
         AssistantDrawOverlay.get(this).hide()
         AssistantDockOverlay.get(this).hide()
         PilotOverlay.hide(this)
+        pilotText.close()
         stopSpeechWorker()
         if (::pilotNotifier.isInitialized) pilotNotifier.clear()
         keeper.release()
@@ -242,7 +244,9 @@ class MesaService : Service() {
             // Live pilot progress must not depend on a live renderer either:
             // the notification and the pill are rendered here, without a sink.
             "pilot_status" -> onPilotStatus(payload)
+            "pilot_text" -> pilotText.request(payload)
             "pilot_clear" -> {
+                pilotText.clear()
                 pilotNotifier.clear()
                 PilotOverlay.hide(this)
             }
@@ -716,6 +720,7 @@ class MesaService : Service() {
     private fun onPilotStatus(payload: String) {
         val parts = payload.split('\t')
         if (parts.firstOrNull() != "1") {
+            pilotText.clear()
             pilotNotifier.clear()
             PilotOverlay.hide(this)
             return

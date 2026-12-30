@@ -128,8 +128,8 @@ async fn initialize_and_tools_list_expose_every_builtin_tool() {
 
     let listed = response(&server, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).await;
     let tools = listed["result"]["tools"].as_array().expect("tools");
-    assert_eq!(tools.len(), 24);
-    assert_eq!(builtin_tool_specs().len(), 24);
+    assert_eq!(tools.len(), 25);
+    assert_eq!(builtin_tool_specs().len(), 25);
     let names: Vec<&str> = tools
         .iter()
         .filter_map(|tool| tool["name"].as_str())
@@ -149,6 +149,8 @@ async fn initialize_and_tools_list_expose_every_builtin_tool() {
         "long_press",
         "swipe",
         "type_text",
+        "show_text",
+        "measure_smoothness",
         "press_key",
         "draw_path",
         "run_actions",
@@ -1317,4 +1319,143 @@ async fn after_verify_options_are_advertised_on_launch_app_and_draw_path() {
         .as_str()
         .unwrap_or_default();
     assert!(description.contains("circle"), "{description}");
+}
+
+#[tokio::test]
+async fn show_text_displays_unicode_replaces_and_clears_without_device_input() {
+    let (_dir, service, server, runner) = server();
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    let sent = messages.clone();
+    service.set_host_request_sink(Some(Arc::new(move |kind, payload| {
+        if kind == "pilot_text" {
+            let (id, body) = payload.split_once('\t').expect("request id");
+            sent.lock().unwrap().push(body.to_owned());
+            let status = if body.ends_with('\t') {
+                "cleared"
+            } else {
+                "shown"
+            };
+            assert!(crate::pilot::prompt::take_reply(&format!(
+                "pilot_text_reply\t{id}\t{status}"
+            )));
+        }
+    })));
+    let words = "پایتەختی فەرەنسا چییە؟\nAnswer in Sorani.";
+    let shown = call_tool(&server, "show_text", json!({"text":words})).await;
+    assert_eq!(shown["result"]["isError"], false, "{shown}");
+    assert!(result_text(&shown).contains("30 seconds"));
+    assert!(!result_text(&shown).contains(words));
+    assert!(!super::is_read_only_tool("show_text"));
+    let batch = call_tool(
+        &server,
+        "run_actions",
+        json!({"actions":[
+            {"show_text":"Open Calculator"},
+            {"show_text":{"text":"Stop", "duration_sec":5, "position":"center"}},
+            {"show_text":""}
+        ]}),
+    )
+    .await;
+    assert_eq!(batch["result"]["isError"], false, "{batch}");
+    assert!(result_text(&batch).contains("Text cleared"));
+    assert_eq!(
+        *messages.lock().unwrap(),
+        [
+            format!("30\ttop\t{words}"),
+            "30\ttop\tOpen Calculator".to_owned(),
+            "5\tcenter\tStop".to_owned(),
+            "30\ttop\t".to_owned(),
+        ]
+    );
+    assert!(runner.calls().is_empty(), "{:?}", runner.calls());
+    assert!(runner.stdin_calls().is_empty());
+}
+
+#[tokio::test]
+async fn show_text_validates_batches_before_input() {
+    let (_dir, _service, server, runner) = server();
+    for invalid in [
+        json!({"text": "hi", "position":"left"}),
+        json!({"text": "hi", "duration_sec":0}),
+        json!({"text": "hi", "duration_sec":121}),
+        json!({"text": "hi", "ref_id":"e1"}),
+        json!({"text": "a\nb\nc\nd\ne"}),
+        json!({"text": "x".repeat(161)}),
+        json!({"text": 42}),
+        json!({}),
+    ] {
+        let batch = call_tool(
+            &server,
+            "run_actions",
+            json!({"actions":[
+                {"press_key":"BACK"}, {"show_text":invalid}
+            ]}),
+        )
+        .await;
+        assert_eq!(batch["result"]["isError"], true, "{batch}");
+        assert!(result_text(&batch).contains("action 2"), "{batch}");
+    }
+    assert!(runner.calls().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn show_text_requires_android_confirmation_and_honors_stop() {
+    let (_dir, service, server, runner) = server();
+    let missing = call_tool(&server, "show_text", json!({"text":"test"})).await;
+    assert_eq!(missing["result"]["isError"], true);
+    assert!(result_text(&missing).contains("did not confirm"));
+    service.set_host_request_sink(Some(Arc::new(|kind, payload| {
+        assert_eq!(kind, "pilot_text");
+        let (id, _) = payload.split_once('\t').unwrap();
+        crate::pilot::prompt::take_reply(&format!("pilot_text_reply\t{id}\tpermission"));
+    })));
+    let denied = call_tool(&server, "show_text", json!({"text":"hi"})).await;
+    assert_eq!(denied["result"]["isError"], true);
+    assert!(result_text(&denied).contains("display over other apps"));
+    let call = service.begin_call();
+    call.token.cancel();
+    let stopped = server
+        .dispatch("show_text", &json!({"text":"hi"}), &call)
+        .await;
+    assert!(stopped.is_error);
+    assert_eq!(stopped.text, crate::pilot::rish::NOT_SENT);
+    assert!(runner.calls().is_empty());
+}
+
+#[tokio::test]
+async fn show_text_ignores_late_replies_when_a_call_is_cancelled() {
+    let (_dir, service, server, _runner) = server();
+    let (requests, mut observed) = tokio::sync::mpsc::unbounded_channel();
+    service.set_host_request_sink(Some(Arc::new(move |kind, payload| {
+        if kind == "pilot_text" {
+            let (id, _) = payload.split_once('\t').unwrap();
+            requests.send(id.to_owned()).unwrap();
+        }
+    })));
+    let first = service.begin_call();
+    let second = service.begin_call();
+    let ack = async {
+        let old_id = observed.recv().await.unwrap();
+        let new_id = observed.recv().await.unwrap();
+        assert_ne!(old_id, new_id);
+        first.token.cancel();
+        tokio::task::yield_now().await;
+        assert!(crate::pilot::prompt::take_reply(&format!(
+            "pilot_text_reply\t{old_id}\tpermission"
+        )));
+        assert!(crate::pilot::prompt::take_reply(&format!(
+            "pilot_text_reply\t{new_id}\tshown"
+        )));
+        assert!(!crate::pilot::prompt::take_reply("a11y_state\t1"));
+    };
+    let args = json!({"text":"Hello", "position":"bottom", "duration_sec":120});
+    let (a, b, ()) = tokio::join!(
+        biased;
+        server.dispatch("show_text", &args, &first),
+        server.dispatch("show_text", &args, &second),
+        ack,
+    );
+    assert!(a.is_error);
+    assert!(!b.is_error);
+    assert!(b.text.contains("bottom for 120 seconds"));
 }

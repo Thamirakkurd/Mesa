@@ -30,7 +30,7 @@ use crate::provider::tools::ToolWorkspace;
 
 /// Compact, deterministic environment contract injected into API workspace
 /// prompts and synced as the built-in `mesa-pilot-workflow` skill. Kept
-/// short (<= 900 chars) so it stays cheap on cacheable prompt prefixes.
+/// short (<= 1100 bytes) so it stays cheap on cacheable prompt prefixes.
 pub const PILOT_CONTRACT: &str = "Mesa environment contract:\n\
     1. Never install a JDK/Android SDK in the Linux guest. Commit/push/tag; APKs via \
     GitHub Actions only (git/gh pre-auth if connected).\n\
@@ -42,11 +42,11 @@ pub const PILOT_CONTRACT: &str = "Mesa environment contract:\n\
     fps=4/layout=individual (motion), watch_logs; return_to_mesa() when done. \
     Never launch players for video — Mesa extracts keyframes.\n\
     4. Prefer tap(ref_id or text); screenshot x/y need from_screenshot=true or \
-    grid=true. Batch steps with run_actions, curves via draw_path (shape \
-    objects like {\"circle\":{\"cx\":..,\"cy\":..,\"r\":..}} avoid typing points); \
-    verify via snapshot_after/screenshot_after (and verify_after=\"diff\" for a \
-    text-only did-it-change check); wait_for_stable after animations. Close \
-    popovers with press_key BACK, not by tapping content.";
+    grid=true. Batch with run_actions, draw_path for curves and shapes. \
+    Check snapshot_after/screenshot_after or verify_after=\"diff\". Use \
+    wait_for_stable after animations. Close popovers with press_key BACK.\n\
+    5. Use show_text for words the user should read or say aloud. Never \
+    type those prompts into an app.";
 
 /// How often `ci_trigger_or_watch` polls the runs list.
 pub const WATCH_POLL_INTERVAL: Duration = Duration::from_secs(10);

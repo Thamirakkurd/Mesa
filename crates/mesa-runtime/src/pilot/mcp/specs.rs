@@ -371,6 +371,19 @@ pub(super) fn input_tool_specs() -> Vec<ToolSpec> {
             &["x1", "y1", "x2", "y2"],
         ),
         tool(
+            "show_text",
+            "Show a phrase in large colorful letters over the current phone screen, e.g. \
+             words for the user to say aloud. Touches pass through and focus stays put. \
+             Replaces the previous phrase. Clears on timeout, Pilot stop, end of turn or \
+             empty text. Main display only.",
+            json!({
+                "text": {"type": "string", "maxLength": prompt::MAX_CHARS, "description": "Up to four lines of plain text."},
+                "duration_sec": {"type": "integer", "minimum": 1, "maximum": prompt::MAX_SECONDS, "default": prompt::DEFAULT_SECONDS},
+                "position": {"type": "string", "enum": ["top", "center", "bottom"], "default": "top"},
+            }),
+            &["text"],
+        ),
+        tool(
             "type_text",
             "Type text; optionally focuses a ref_id first and clears the field. Printable \
              ASCII (spaces and newlines too) is typed directly; Unicode/Arabic/Kurdish goes \
@@ -488,6 +501,7 @@ pub(super) fn input_tool_specs() -> Vec<ToolSpec> {
              {\"tap\":{...}} (with \"text\" it waits up to 4 s for that label), \
              {\"long_press\":{...}}, \
              {\"swipe\":{...}}, {\"draw_path\":{...} or [[x,y],...]}, \
+             {\"show_text\":\"Open Calculator\" or {...}}, \
              {\"type_text\":{...} or \"text\"}, {\"press_key\":\"BACK\" or {...}} or \
              {\"wait\":ms}, using the same arguments as the single tools. display_id and \
              from_screenshot set here apply to every action; screenshot_after / \

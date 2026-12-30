@@ -16,7 +16,7 @@ const FOLDERS: usize = 3;
 const SHORT_VALUE: usize = 60;
 
 /// mesa-pilot tool names, shown with the phone glyph.
-const PILOT_TOOLS: [&str; 14] = [
+const PILOT_TOOLS: [&str; 15] = [
     "tap",
     "long_press",
     "swipe",
@@ -24,6 +24,7 @@ const PILOT_TOOLS: [&str; 14] = [
     "run_actions",
     "wait_for_stable",
     "type_text",
+    "show_text",
     "press_key",
     "ui_snapshot",
     "capture_burst",

@@ -308,9 +308,9 @@ fn pilot_action(env: &mut JNIEnv<'_>, action: &JString<'_>) -> Result<(), jni::e
             return Err(err);
         }
     };
-    // Answers and change notices from the accessibility service go straight to the
-    // step that waits for them, not through the busy session queue.
-    if crate::pilot::a11y::take_message(&action) {
+    // Route device replies and accessibility changes directly to the waiting step
+    // so they cannot get stuck behind work in the session queue.
+    if crate::pilot::a11y::take_message(&action) || crate::pilot::prompt::take_reply(&action) {
         return Ok(());
     }
     if let Some(daemon) = global::current() {

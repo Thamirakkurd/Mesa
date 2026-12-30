@@ -101,15 +101,15 @@ fn package_arg(args: &Value) -> Option<&str> {
 /// party, or an unknown package, must land the user back in Mesa);
 /// `tap`/`long_press`/`swipe`/`press_key`/`draw_path`/`run_actions` act on
 /// whatever app is foreground — in practice the app the agent is driving —
-/// so they always count. The
+/// so they count except when the batch only displays text or waits. The
 /// resulting auto-return is a harmless reorder-to-front when Mesa never
 /// actually left.
 pub fn leaves_mesa(tool: &str, args: &Value, app_id: &str) -> bool {
     match tool {
         "launch_app" => package_arg(args).is_some_and(|package| package != app_id.trim()),
         "install_apk" => package_arg(args).is_none_or(|package| package != app_id.trim()),
-        "tap" | "long_press" | "swipe" | "press_key" | "draw_path" | "run_actions"
-        | "type_text" => true,
+        "run_actions" => !super::prompt::display_only_batch(args),
+        "tap" | "long_press" | "swipe" | "press_key" | "draw_path" | "type_text" => true,
         _ => false,
     }
 }
@@ -151,6 +151,7 @@ pub fn step_label(tool: &str, args: &Value) -> String {
             None => "Pilot: Running actions".to_owned(),
         },
         "wait_for_stable" => "Pilot: Waiting for the screen to settle".to_owned(),
+        "show_text" => "Pilot: On-screen text".to_owned(),
         "type_text" => "Pilot: Typing text".to_owned(),
         "press_key" => match args.get("key").and_then(Value::as_str) {
             Some(key) if !key.trim().is_empty() => format!("Pilot: Pressing {key}"),
@@ -260,6 +261,10 @@ mod tests {
         );
         assert_eq!(step_label("type_text", &json!({})), "Pilot: Typing text");
         assert_eq!(
+            step_label("show_text", &json!({"text":"private"})),
+            "Pilot: On-screen text"
+        );
+        assert_eq!(
             step_label("press_key", &json!({"key": "BACK"})),
             "Pilot: Pressing BACK"
         );
@@ -345,6 +350,17 @@ mod tests {
             app_id
         ));
         assert!(leaves_mesa("run_actions", &json!({"actions": []}), app_id));
+        assert!(!leaves_mesa("show_text", &json!({"text":"hi"}), app_id));
+        assert!(!leaves_mesa(
+            "run_actions",
+            &json!({"actions": [{"show_text":"hi"}, {"wait":500}]}),
+            app_id
+        ));
+        assert!(leaves_mesa(
+            "run_actions",
+            &json!({"actions": [{"show_text":"hi"}, {"tap":{"text":"Mic"}}]}),
+            app_id
+        ));
         // Typing goes to whatever app has focus, so it can leave Mesa too.
         assert!(leaves_mesa("type_text", &json!({"text": "hi"}), app_id));
         assert!(!leaves_mesa("wait_for_stable", &json!({}), app_id));

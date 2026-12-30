@@ -22,6 +22,7 @@ pub mod locks;
 pub mod mcp;
 pub mod paths;
 pub mod persistent;
+pub mod prompt;
 pub mod rish;
 mod rows;
 pub mod selftest;

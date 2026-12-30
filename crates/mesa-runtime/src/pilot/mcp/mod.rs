@@ -1,7 +1,7 @@
 //! Newline-delimited JSON-RPC 2.0 MCP server for `mesa-pilot`.
 //!
-//! The server owns no Android logic of its own: every tool validates its
-//! arguments in Rust and delegates one bounded `rish` command. The three
+//! Tools validate arguments in Rust and delegate device actions to the
+//! Android host, accessibility service, driver or shell. The three
 //! closed-loop CI tools live in [`super::ci_tools`] on the same registry.
 
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::{
-    apps, burst, ci_tools, input, paths,
+    apps, burst, ci_tools, input, paths, prompt,
     rish::{self, RishOutput},
     smooth, svg, ui_tree, vision, BridgeLease, CallScope, PilotCall, PilotOwner, PilotService,
 };

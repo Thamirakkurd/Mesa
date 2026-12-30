@@ -14,7 +14,8 @@ pub(super) fn initialize_result() -> Value {
         "instructions": "Mesa's Android control plane. The phone acts in milliseconds and \
                          your own turns take seconds, so do as much as you can in each call: \
                          run_actions opens an app, waits for a label, taps by visible text, \
-                         types and draws, and screenshot_after shows the end. Look first with \
+                         types and draws, and screenshot_after shows the end. Use show_text for a phrase \
+                         the user should say aloud. Look first with \
                          ui_snapshot or screenshot only when you do not know the screen. To \
                          draw a picture give draw_path a small svg and a box. For builds use \
                          the closed-loop CI tools instead of local JDK/Android SDK installs.",
@@ -206,10 +207,9 @@ impl PilotServer {
 
     /// Route a tool name to its group implementation.
     pub(super) async fn dispatch(&self, name: &str, args: &Value, call: &PilotCall) -> ToolOutcome {
-        if matches!(
-            name,
-            "tap" | "swipe" | "draw_path" | "screenshot" | "run_actions"
-        ) {
+        if matches!(name, "tap" | "swipe" | "draw_path" | "screenshot")
+            || (name == "run_actions" && !prompt::display_only_batch(args))
+        {
             self.service.wake_driver(call).await;
         }
         let result = match name {
@@ -218,6 +218,10 @@ impl PilotServer {
             "ui_snapshot" | "screenshot" | "capture_burst" | "wait_for_stable" => {
                 self.call_vision_tool(name, args, call).await
             }
+            "show_text" => match prompt::Prompt::parse(args) {
+                Ok(text) => text.show(call).await.map(ToolOutcome::text),
+                Err(err) => Err(err),
+            },
             "run_actions" => self.run_actions_tool(args, call).await,
             "measure_smoothness" => self.measure_smoothness_tool(args, call).await,
             "get_current_activity" | "wait_for_ui" | "return_to_mesa" => {
@@ -1253,6 +1257,12 @@ impl PilotServer {
                 ));
             }
             match action {
+                actions::Action::ShowText(text) => {
+                    let result = text.show(call).await.map_err(|err| {
+                        format!("{}\n{step}. show_text FAILED: {err}\nstopped at action {step} of {total}; nothing after it ran", lines.join("\n"))
+                    })?;
+                    lines.push(format!("{step}. {result}"));
+                }
                 actions::Action::React(rule) => {
                     let result = rule.run(&self.service, call, display_id).await.map_err(|e|
                         format!("{}\n{step}. react FAILED: {e}\nstopped at action {step} of {total}; nothing after it ran", lines.join("\n")))?;
