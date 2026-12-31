@@ -32,7 +32,9 @@ impl RishRunner for MockRunner {
     fn run_shell<'a>(&'a self, cmd: &'a str, _cancel: &'a CancellationToken) -> RishFuture<'a> {
         Box::pin(async move {
             self.calls.lock().expect("calls").push(cmd.to_owned());
-            let stdout: Vec<u8> = if cmd == "pm list packages" {
+            let stdout: Vec<u8> = if cmd.contains("com.example.notinstalled") {
+                b"Error: Activity not started, unable to resolve Intent".to_vec()
+            } else if cmd == "pm list packages" {
                 b"package:com.thamir.mesa\npackage:com.thamir.mesa.dev\n".to_vec()
             } else if cmd.contains("uiautomator dump") {
                 let xml = "<hierarchy><node text=\"Go\" class=\"android.widget.Button\" \
@@ -1458,4 +1460,27 @@ async fn show_text_ignores_late_replies_when_a_call_is_cancelled() {
     assert!(a.is_error);
     assert!(!b.is_error);
     assert!(b.text.contains("bottom for 120 seconds"));
+}
+
+#[tokio::test]
+async fn zero_exit_launch_error_stops_pilot_before_the_next_input() {
+    let (_dir, _service, server, runner) = server();
+    let plain = call_tool(
+        &server,
+        "launch_app",
+        json!({"package":"com.example.notinstalled"}),
+    )
+    .await;
+    assert_eq!(plain["result"]["isError"], true, "{plain}");
+    let batch = call_tool(
+        &server,
+        "run_actions",
+        json!({"actions":[
+            {"launch_app":"com.example.notinstalled"}, {"press_key":"HOME"}
+        ]}),
+    )
+    .await;
+    assert_eq!(batch["result"]["isError"], true, "{batch}");
+    assert!(result_text(&batch).contains("unable to resolve"), "{batch}");
+    assert!(!runner.calls().iter().any(|cmd| cmd.contains("keyevent")));
 }

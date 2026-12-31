@@ -1002,6 +1002,41 @@ fn wish_app(wish: &str) -> Option<(&'static str, &'static [&'static str])> {
     match_app_at(rest, allow_bare)
 }
 
+/// A direct launch is safe to infer only from an entire imperative clause.
+/// Do not turn "open settings in Chrome" or quoted text into a system action.
+fn launch_clause(clause: &str) -> Option<(&'static str, &'static [&'static str])> {
+    let clause = clause.trim().trim_start_matches("please ");
+    let app = clause
+        .strip_prefix("open ")
+        .or_else(|| clause.strip_prefix("launch "))?;
+    let app = app.trim().strip_prefix("the ").unwrap_or(app.trim());
+    APP_TARGETS
+        .iter()
+        .find(|(phrase, _, _)| *phrase == app)
+        .map(|(_, target, aliases)| (*target, *aliases))
+}
+
+/// Explicit first launch, unless the requested app is already in front.
+pub fn initial_launch(task: &str, activity: &str) -> Option<&'static str> {
+    let first = wishes(task).into_iter().next()?;
+    let (target, aliases) = launch_clause(&first)?;
+    (!app_matches(activity, aliases)).then_some(target)
+}
+
+/// Only check explicit launch clauses. In particular, text to type can
+/// contain app names, conjunctions or even whole commands in quotes.
+pub fn missing_launch(
+    task: &str,
+    visited: &std::collections::HashSet<String>,
+) -> Option<&'static str> {
+    let instructions = task.split(['"', '“', '\'', '`']).next()?;
+    wishes(instructions)
+        .iter()
+        .filter_map(|wish| launch_clause(wish))
+        .find(|(_, aliases)| !visited.iter().any(|app| app_matches(app, aliases)))
+        .map(|(target, _)| target)
+}
+
 /// The explicitly named app the task starts in, if any.
 pub fn named_app_in_task(task: &str) -> Option<&'static str> {
     let first = wishes(task).into_iter().next()?;

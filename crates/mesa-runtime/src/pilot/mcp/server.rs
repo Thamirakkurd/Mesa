@@ -323,9 +323,12 @@ impl PilotServer {
                 // Preserve the user's pre-Pilot rotation lock: snapshot
                 // now (while still foregrounded), restore on return.
                 self.service.capture_rotation_for(call).await?;
-                let text = self.command_text(call, Ok(command)).await?;
+                let output = self.service.run(call, &command).await?;
+                if output.code != 0 || apps::launch_output_failed(&output.combined()) {
+                    return Err(render_output(&output));
+                }
                 let outcome = self
-                    .finish_after(text, args, call, LAUNCH_SETTLE_MS, None)
+                    .finish_after(render_output(&output), args, call, LAUNCH_SETTLE_MS, None)
                     .await;
                 drop(guard);
                 return outcome;
@@ -1274,11 +1277,10 @@ impl PilotServer {
                     } else {
                         self.call_nav_tool(tool, args, call).await
                     };
-                    let done = done.and_then(|outcome| match *tool {
-                        "launch_app" if !outcome.text.starts_with("exit 0") => Err(outcome.text),
+                    let done = done.map(|outcome| match *tool {
                         // What Android tells about a start is long, and all of it was fine.
-                        "launch_app" => Ok("opened".to_owned()),
-                        _ => Ok(outcome.text),
+                        "launch_app" => "opened".to_owned(),
+                        _ => outcome.text,
                     });
                     match done {
                         Ok(done) => lines.push(format!("{step}. {tool}: {done}")),

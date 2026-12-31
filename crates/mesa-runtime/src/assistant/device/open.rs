@@ -252,26 +252,3 @@ impl PilotPlannerDevice {
         package.filter(|package| apps::looks_like_package(package))
     }
 }
-
-/// Whether a launcher command failed. `am start` and `monkey` print their errors and
-/// still exit with success, so the words decide.
-///
-/// Bringing a running app to the front also prints "Activity not started". That is a
-/// success.
-pub(super) fn launch_output_failed(output: &str) -> bool {
-    let lower = output.to_ascii_lowercase();
-    let failed = [
-        "error:",
-        "error type",
-        "no activities found",
-        "exception",
-        "unable to resolve intent",
-        "does not exist",
-    ];
-    if failed.iter().any(|marker| lower.contains(marker)) {
-        return true;
-    }
-    let already_running = lower.contains("current task has been brought to the front")
-        || lower.contains("intent has been delivered to currently running top-most instance");
-    lower.contains("activity not started") && !already_running
-}

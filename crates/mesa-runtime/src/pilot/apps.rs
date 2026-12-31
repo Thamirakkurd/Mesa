@@ -296,6 +296,29 @@ pub fn intent_command_on_display(
     }
 }
 
+/// Whether a launcher command failed. `am start` and `monkey` print their errors and
+/// still exit with success, so the words decide.
+///
+/// Bringing a running app to the front also prints "Activity not started". That is a
+/// success.
+pub(crate) fn launch_output_failed(output: &str) -> bool {
+    let lower = output.to_ascii_lowercase();
+    let failed = [
+        "error:",
+        "error type",
+        "no activities found",
+        "exception",
+        "unable to resolve intent",
+        "does not exist",
+    ];
+    if failed.iter().any(|marker| lower.contains(marker)) {
+        return true;
+    }
+    let already_running = lower.contains("current task has been brought to the front")
+        || lower.contains("intent has been delivered to currently running top-most instance");
+    lower.contains("activity not started") && !already_running
+}
+
 /// Launch a package's launcher activity on a specific VirtualDisplay (`--display <id>`).
 pub fn launch_app_on_display_command(package: &str, display_id: u32) -> Result<String, String> {
     let pkg = require_package(package)?;
@@ -549,7 +572,8 @@ pub fn return_to_mesa_command(app_id: &str) -> String {
 /// `am start -W` (waits until the activity is drawn) for an explicit
 /// activity, else the launcher activity resolved on-device with
 /// `cmd package resolve-activity`, falling back to `monkey` when nothing
-/// resolves. `display_id` applies to both `am start` paths.
+/// resolves on the main display. Secondary displays use a package-scoped
+/// launcher intent because monkey cannot select the destination display.
 pub fn launch_app_command(
     package: &str,
     activity: Option<&str>,
@@ -562,6 +586,11 @@ pub fn launch_app_command(
     };
     let activity = activity.map(str::trim).filter(|value| !value.is_empty());
     let Some(activity) = activity else {
+        // monkey cannot target a virtual display. Keep even the unresolved
+        // launcher path on the requested display and let Android resolve it.
+        if let Some(id) = display_id.filter(|id| *id != 0) {
+            return launch_app_on_display_command(package, id);
+        }
         let quoted = shell_quote(package);
         return Ok(format!(
             "c=$(cmd package resolve-activity --brief -a android.intent.action.MAIN \

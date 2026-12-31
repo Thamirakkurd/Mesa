@@ -109,6 +109,8 @@ pub struct GuiOwlReply {
     pub action_note: String,
     /// Ordered Mesa commands for this single GUI-Owl step.
     pub commands: Vec<AssistantCmd>,
+    /// A failed task or a request for human intervention must never signal success.
+    pub stop_reason: Option<String>,
 }
 
 /// Parse one GUI-Owl reply (`Action: ... <tool_call>{...}</tool_call>`) into Mesa commands.
@@ -137,6 +139,7 @@ pub fn parse_reply(raw: &str, width: i32, height: i32) -> Result<GuiOwlReply, St
     let action = action_raw.to_ascii_lowercase();
     let action_note = extract_action_note(prefix);
 
+    let mut stop_reason = None;
     let commands = match action.as_str() {
         "click" | "tap" => {
             let (x, y) = parse_point(args, "coordinate", width, height)?;
@@ -283,9 +286,16 @@ pub fn parse_reply(raw: &str, width: i32, height: i32) -> Result<GuiOwlReply, St
             } else {
                 "Done.".to_owned()
             };
-            vec![AssistantCmd::Done {
-                summary: cap_summary(&summary),
-            }]
+            match status.as_str() {
+                "success" => vec![AssistantCmd::Done {
+                    summary: cap_summary(&summary),
+                }],
+                "failure" => {
+                    stop_reason = Some(cap_summary(&summary));
+                    Vec::new()
+                }
+                _ => return Err("Invalid termination status.".into()),
+            }
         }
         "interact" | "call_user" | "calluser" => {
             let summary = args
@@ -296,9 +306,8 @@ pub fn parse_reply(raw: &str, width: i32, height: i32) -> Result<GuiOwlReply, St
                 .map(str::to_owned)
                 .or_else(|| (!action_note.is_empty()).then(|| action_note.clone()))
                 .unwrap_or_else(|| "Please take over on screen.".to_owned());
-            vec![AssistantCmd::Done {
-                summary: cap_summary(&summary),
-            }]
+            stop_reason = Some(cap_summary(&summary));
+            Vec::new()
         }
         other => return Err(format!("Unsupported mobile_use action {other:?}.")),
     };
@@ -315,6 +324,7 @@ pub fn parse_reply(raw: &str, width: i32, height: i32) -> Result<GuiOwlReply, St
 
     Ok(GuiOwlReply {
         action_note: note,
+        stop_reason,
         commands,
     })
 }
@@ -573,10 +583,11 @@ mod tests {
 
         let term_fail = "<tool_call>{\"name\":\"mobile_use\",\"arguments\":{\"action\":\"terminate\",\"status\":\"failure\"}}</tool_call>";
         assert_eq!(
-            parse_reply(term_fail, 1000, 2000).unwrap().commands,
-            vec![AssistantCmd::Done {
-                summary: "Could not complete the task.".to_owned()
-            }]
+            parse_reply(term_fail, 1000, 2000)
+                .unwrap()
+                .stop_reason
+                .as_deref(),
+            Some("Could not complete the task.")
         );
     }
 

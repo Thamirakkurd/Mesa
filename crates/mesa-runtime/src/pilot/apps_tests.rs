@@ -120,11 +120,15 @@ fn launch_start_and_monkey_commands() {
     // `monkey` when nothing resolves.
     let resolved = "c=$(cmd package resolve-activity --brief -a android.intent.action.MAIN \
          -c android.intent.category.LAUNCHER 'com.thamir.mesa' 2>/dev/null | tail -n 1); \
-         case \"$c\" in */*) am start -W --display 1 -n \"$c\";; \
+         case \"$c\" in */*) am start -W -n \"$c\";; \
          *) monkey -p 'com.thamir.mesa' -c android.intent.category.LAUNCHER 1;; esac";
     assert_eq!(
-        launch_app_command("com.thamir.mesa", None, Some(1)),
+        launch_app_command("com.thamir.mesa", None, None),
         Ok(resolved.to_owned())
+    );
+    assert_eq!(
+        launch_app_command("com.thamir.mesa", None, Some(1)),
+        Ok("am start --display 1 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p com.thamir.mesa".to_owned())
     );
     assert_eq!(
         force_stop_command("com.thamir.mesa.dev"),

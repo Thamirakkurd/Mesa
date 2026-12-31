@@ -401,7 +401,13 @@ impl Run {
                 .actions
                 .last()
                 .is_some_and(|step| step.starts_with("Ran open"));
-            wait_for_content(ctx, state, activity, opened).await
+            let content = wait_for_content(ctx, state, activity, opened).await;
+            // The parallel screenshot can predate the app's first controls.
+            if native_gui && opened {
+                state.last_action_seq = state.last_action_seq.max(ctx.device.frame_seq());
+                frame = None;
+            }
+            content
         } else {
             close_tip(ctx, activity, elements).await
         };
@@ -501,6 +507,11 @@ impl Run {
         let picture = seen.frame;
         let had_picture = picture.is_some();
         if native_gui {
+            if !had_picture {
+                return Turn::End(End::Stopped(
+                    "No fresh screenshot available for the next GUI action.".into(),
+                ));
+            }
             let prompt = self.native_gui_prompt(ctx, state, own_sheet);
             log::info!(
                 "assistant: turn {turn} native_gui=true items={} picture={had_picture} prompt_chars={} screen_ms={}",
@@ -587,7 +598,15 @@ impl Run {
         if turn > 1 || ctx.mode != AssistantMode::Act {
             return None;
         }
+        // Resolve an explicit first app through Pilot, with the same safety
+        // checks as a model-issued open. Plan the rest on the next screen.
+        let activity = state.grounder.last_activity();
+        let launch =
+            (state.native_gui() && ctx.device.accepts_vision() && !activity.starts_with(LOCKED))
+                .then(|| compact::initial_launch(&self.task, activity))
+                .flatten();
         let line = match self.task.strip_prefix('/') {
+            None if launch.is_some() => format!("open {}", launch?),
             Some(step) => step.to_owned(),
             None => {
                 let number = spoken_number(&self.task).filter(|_| state.show_numbers)?;
@@ -603,6 +622,12 @@ impl Run {
                     issues => issues.to_owned(),
                 };
                 Some(Turn::End(End::Stopped(reason)))
+            }
+            TurnResult::Continue { completed, .. } if launch.is_some() => {
+                self.actions.extend(completed);
+                self.feedback.clear();
+                self.gui_steps.push(format!("Open {}.", launch?));
+                Some(Turn::Next)
             }
             // Going back may well change nothing. The button was still pressed.
             _ => Some(Turn::End(End::Done)),
@@ -701,6 +726,27 @@ impl Run {
             }
         };
 
+        if let Some(reason) = parsed.stop_reason {
+            return Turn::End(End::Stopped(reason));
+        }
+        // Minor coordinate jitter is not a new strategy on the same launcher page.
+        let launcher_swipe = ctx.mode == AssistantMode::Act
+            && compact::app_name(state.grounder.last_activity()) == "home screen"
+            && matches!(
+                parsed.commands.as_slice(),
+                [AssistantCmd::Swipe { .. } | AssistantCmd::Scroll { .. }]
+            );
+        if launcher_swipe {
+            if let Some(app) = compact::missing_launch(&self.task, &state.visited_apps) {
+                let reason = format!("Use action=\"open\" with text=\"{app}\" instead of swiping through the launcher.");
+                if let Some(end) = self.repeated(state, &["launcher swipe".into()]) {
+                    return Turn::End(end);
+                }
+                self.problem.clone_from(&reason);
+                self.feedback.push_str(&reason);
+                return Turn::Next;
+            }
+        }
         let mut batch = Batch::for_task(&self.task);
         batch.before.clone_from(&self.actions);
         let result = batch.run_cmds(ctx, state, parsed.commands, on_event).await;
@@ -710,7 +756,9 @@ impl Run {
             asked.elapsed().as_millis(),
             parsed.action_note
         );
-        if !parsed.action_note.is_empty() {
+        if !parsed.action_note.is_empty()
+            && matches!(&result, TurnResult::Continue { completed, .. } if !completed.is_empty())
+        {
             let mut step = parsed.action_note;
             if batch.no_change {
                 step.push_str(" (no visible screen change)");

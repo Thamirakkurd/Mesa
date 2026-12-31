@@ -5,9 +5,9 @@ use std::time::Duration;
 use mesa_core::assistant::commands::AssistantCmd;
 use mesa_core::assistant::stroke::Stroke;
 
-use super::open::launch_output_failed;
 use super::PilotPlannerDevice;
 use crate::assistant::planner::ExecOutcome;
+use crate::pilot::apps::launch_output_failed;
 use crate::pilot::hands::{Hands, HandsError};
 use crate::pilot::input;
 

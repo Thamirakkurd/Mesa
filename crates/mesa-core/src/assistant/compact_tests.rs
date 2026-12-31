@@ -1504,3 +1504,37 @@ fn unfinished_reason_blocks_wrong_app_missing_write_and_unpaused_video() {
     assert!(is_contextual_delete("Delete these nodes."));
     assert!(!is_contextual_delete("Open Notes"));
 }
+
+#[test]
+fn direct_launch_requires_an_explicit_app_and_skips_the_foreground_app() {
+    let home = "com.hihonor.android.launcher/.Drawer";
+    assert_eq!(
+        initial_launch("Please launch Calculator and enter 2", home),
+        Some("calculator")
+    );
+    assert_eq!(
+        initial_launch("Open Calculator", "com.android.calculator2/.Main"),
+        None
+    );
+    for task in [
+        "Do not open Calculator",
+        "Open settings in Chrome",
+        "Open YouTube Music settings",
+        "Type open Calculator",
+        "Open calculator.example.com",
+    ] {
+        assert_eq!(initial_launch(task, home), None, "{task}");
+    }
+    let visited = std::collections::HashSet::from(["com.android.calculator2".to_owned()]);
+    assert_eq!(
+        missing_launch("Open Calculator, then open Google Translate.", &visited),
+        Some("google translate")
+    );
+    assert_eq!(
+        missing_launch(
+            r#"Type "hello and open Calculator, then open Settings" into the editor"#,
+            &visited
+        ),
+        None
+    );
+}

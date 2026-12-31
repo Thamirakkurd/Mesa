@@ -1084,6 +1084,7 @@ struct ScriptedPhone {
     executed: StdMutex<Vec<String>>,
     confirms: StdMutex<Vec<String>>,
     pictures: AtomicU64,
+    no_picture: bool,
     /// How many looks after a step still show the screen before it.
     lag: usize,
     old: StdMutex<(usize, Option<Front>)>,
@@ -1105,6 +1106,7 @@ impl ScriptedPhone {
             executed: StdMutex::new(Vec::new()),
             confirms: StdMutex::new(Vec::new()),
             pictures: AtomicU64::new(0),
+            no_picture: false,
             lag: 0,
             old: StdMutex::default(),
             has_own_screen: false,
@@ -1157,8 +1159,19 @@ impl PlannerDevice for ScriptedPhone {
     }
 
     fn capture_fresh_frame(&self) -> BoxFuture<'_, Option<ScreenFrame>> {
-        self.pictures.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { None })
+        let seq = self.pictures.fetch_add(1, Ordering::SeqCst) + 2;
+        let frame = (!self.no_picture).then(|| ScreenFrame {
+            seq,
+            width: 216,
+            height: 480,
+            jpeg: vec![1],
+            captured_at: Instant::now(),
+            changed: true,
+            diff_score: 0.0,
+            activity: self.front().0,
+            hold_generation: 0,
+        });
+        Box::pin(async move { frame })
     }
 
     fn shows_tip(&self) -> bool {
@@ -2880,7 +2893,7 @@ async fn native_gui_owl_blocks_taps_on_own_sheet_and_retries_malformed_tool_call
         &phone,
         &model,
         &mut native_gui_state(),
-        "Open Google Translate and translate where is the train station to Japanese.",
+        "Translate where is the train station to Japanese using Google Translate.",
     )
     .await;
     assert_eq!(outcome.status().label, "Done", "{events:?}");
@@ -2916,4 +2929,101 @@ async fn native_gui_owl_still_enforces_safety_gate_on_risky_coordinate_click() {
     assert_eq!(outcome.status().label, "Stopped", "{events:?}");
     assert_eq!(*phone.confirms.lock().unwrap(), ["tap \"Delete\""]);
     assert!(phone.executed.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn native_gui_launches_before_planning_and_rejects_an_unseen_second_app() {
+    let phone = ScriptedPhone::new([
+        (OWN_SHEET, vec![]),
+        (
+            "com.hihonor.calculator/.Main",
+            vec![node(1, "TextView", "1044")],
+        ),
+        (
+            "com.google.android.apps.translate/.Main",
+            vec![node(1, "TextView", "Translate anything")],
+        ),
+    ]);
+    let model = MockModel::new([
+        r#"<tool_call>{"action":"terminate","status":"success"}</tool_call>"#,
+        r#"<tool_call>{"action":"open","text":"Google Translate"}</tool_call>"#,
+        r#"<tool_call>{"action":"answer","text":"Translation visible"}</tool_call>"#,
+    ]);
+    let (outcome, events) = run_on(&phone, &model, &mut native_gui_state(),
+        "Open Calculator, clear the display and calculate 37 times 24 plus 156. Read the result. Then open Google Translate, select English to Spanish.").await;
+    assert_eq!(outcome.status().label, "Done", "{events:?}");
+    assert_eq!(
+        *phone.executed.lock().unwrap(),
+        ["open calculator", "open Google Translate"]
+    );
+    let prompts = model.prompts.lock().unwrap();
+    assert!(
+        prompts[0].contains("Step 1: Open calculator."),
+        "{events:?}"
+    );
+    assert!(
+        prompts[1].contains("google translate has not appeared"),
+        "{events:?}"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, PlannerEvent::Done(_)))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn native_gui_never_reports_failed_or_interrupted_tasks_as_done() {
+    for reply in [
+        r#"<tool_call>{"action":"terminate","status":"failure","text":"App unavailable"}</tool_call>"#,
+        r#"<tool_call>{"action":"interact","text":"Please take over"}</tool_call>"#,
+    ] {
+        let phone = ScriptedPhone::new([(OWN_SHEET, vec![])]);
+        let (outcome, events) = run_on(
+            &phone,
+            &MockModel::new([reply]),
+            &mut native_gui_state(),
+            "Read the result",
+        )
+        .await;
+        assert_eq!(outcome.status().label, "Stopped", "{events:?}");
+        assert!(!events.iter().any(|e| matches!(e, PlannerEvent::Done(_))));
+    }
+}
+
+#[tokio::test]
+async fn native_gui_requires_fresh_pixels_before_acting() {
+    let mut phone = ScriptedPhone::new([("com.example/.Main", vec![node(1, "Button", "Next")])]);
+    phone.no_picture = true;
+    let model =
+        MockModel::new([r#"<tool_call>{"action":"click","coordinate":[500,500]}</tool_call>"#]);
+    let (outcome, events) = run_on(&phone, &model, &mut native_gui_state(), "Tap Next").await;
+    assert_eq!(outcome.status().label, "Stopped", "{events:?}");
+    assert!(phone.executed.lock().unwrap().is_empty());
+    assert!(model.prompts.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn native_gui_blocks_launcher_swipes_for_an_explicit_app() {
+    let phone = ScriptedPhone::new([(
+        "com.hihonor.android.launcher/.Drawer",
+        vec![node(1, "TextView", "Search apps")],
+    )]);
+    let model = MockModel::new([
+        r#"<tool_call>{"action":"swipe","coordinate":[500,800],"coordinate2":[500,200]}</tool_call>"#,
+        r#"<tool_call>{"action":"swipe","coordinate":[520,850],"coordinate2":[500,220]}</tool_call>"#,
+        r#"<tool_call>{"action":"swipe","coordinate":[510,850],"coordinate2":[520,240]}</tool_call>"#,
+    ]);
+    let (outcome, events) = run_on(
+        &phone,
+        &model,
+        &mut native_gui_state(),
+        "Read the screen, then open Google Translate",
+    )
+    .await;
+    assert_eq!(outcome.status().label, "Stopped", "{events:?}");
+    assert!(phone.executed.lock().unwrap().is_empty(), "{events:?}");
+    assert!(model.prompts.lock().unwrap()[1].contains("instead of swiping"));
 }

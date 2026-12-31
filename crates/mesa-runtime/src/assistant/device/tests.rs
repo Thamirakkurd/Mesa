@@ -3,9 +3,9 @@ use std::sync::{Arc, Mutex};
 use tempfile::TempDir;
 
 use super::look::{dialog_text_of, size_of};
-use super::open::launch_output_failed;
 use super::*;
 use crate::pilot::apps;
+use crate::pilot::apps::launch_output_failed;
 use crate::pilot::rish::{RishFuture, RishOutput, RishRunner, DEFAULT_APP_ID};
 use crate::pilot::ui_tree::UiElement;
 

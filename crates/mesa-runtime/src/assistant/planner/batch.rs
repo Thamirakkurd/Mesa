@@ -811,6 +811,13 @@ impl Batch {
         on_event: Sink<'_>,
     ) -> Option<TurnResult> {
         if state.native_gui() {
+            if ctx.mode == AssistantMode::Act {
+                if let Some(app) = compact::missing_launch(&self.task, &state.visited_apps) {
+                    let reason = format!("Completion rejected. {app} has not appeared yet. Use action=\"open\" to open it.");
+                    self.lines.push(format!("unverified completion: {app}"));
+                    return Some(self.replan(reason, on_event));
+                }
+            }
             return self.done(summary, on_event);
         }
         if self.acted {
@@ -1133,6 +1140,11 @@ impl Batch {
                 };
                 self.settle(ctx, state, &cmd, target.as_ref(), &before, seq)
                     .await;
+                // Discard frames captured during a transition, including the
+                // launcher and any splash screen shown while opening an app.
+                if state.native_gui() {
+                    state.last_action_seq = seq.max(ctx.device.frame_seq());
+                }
                 // Name what really happened, so a summary is never a bare "Done".
                 let step = format!("Ran {}.", describe(&cmd, target.as_ref()));
                 if step != DREW || self.done.last().is_none_or(|last| last != DREW) {
