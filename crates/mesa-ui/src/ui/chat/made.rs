@@ -58,9 +58,14 @@ pub fn install_made_handler(app: Signal<AppModel>, overlay: Signal<Overlay>, nav
                     picture.set(Some(as_picture(&path, &more)));
                     overlay.set(Overlay::Picture);
                 }
+                "save" => bridge::send_body(ClientBody::SaveMade { path }),
                 "server" => open_server(app, nav, path),
                 // A picture that cannot be shown here goes to another app as well.
-                "open" if !more.is_empty() || opens_elsewhere(&path) => {
+                "open"
+                    if !more.is_empty()
+                        || opens_elsewhere(&path)
+                        || app.peek().active_project_id.is_none() =>
+                {
                     bridge::send_body(ClientBody::OpenMade { path });
                 }
                 "open" => {

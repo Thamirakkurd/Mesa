@@ -53,7 +53,7 @@
     });
   }
 
-  function icon(card, path) { card.querySelector('path').setAttribute('d', path); }
+  function icon(card, path) { card.querySelector('.sound-play path').setAttribute('d', path); }
 
   /* Fill a row that has only its name. */
   function show(card, file) {
@@ -94,6 +94,7 @@
     player.pause();
     mark(0);
     playing.classList.remove('playing');
+    playing.setAttribute('aria-pressed', 'false');
     icon(playing, PLAY);
     playing = null;
   }
@@ -106,21 +107,23 @@
     window.requestAnimationFrame(follow);
   }
 
-  function toggle(card) {
+  function toggle(card, path) {
     var again = card === playing;
     stop();
     if (again || !card.dataset.sound) { return; }
     playing = card;
     card.classList.add('playing');
+    card.setAttribute('aria-pressed', 'true');
     icon(card, STOP);
     player.src = card.dataset.sound;
     player.play().then(follow).catch(function (error) {
       // Another one was tapped meanwhile.
-      if (error.name === 'AbortError') { return; }
+      if (error.name === 'AbortError' || playing !== card) { return; }
       console.warn('sound:', error);
-      if (playing === card) { stop(); }
+      stop();
+      if (!card.isConnected) { return; }
       // Not every kind of sound can be played here. Another app may know it.
-      if (window.onMesaMade) { window.onMesaMade('open', card.dataset.file, 'sound'); }
+      if (window.onMesaMade) { window.onMesaMade('open', path, 'sound'); }
     });
   }
 

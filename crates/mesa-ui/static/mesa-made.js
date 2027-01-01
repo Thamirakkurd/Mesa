@@ -22,6 +22,15 @@
   // By path: { url, mime, size, stamp, parts, got, asked, tries, waits: [what to do then] }
   var files = new Map();
 
+  // Use the same scoped key on the wire and in the blob cache. A late
+  // piece or retry must never resolve relative to whichever chat is now open.
+  function key(card) {
+    var owner = card.closest('[data-made-scope]');
+    var path = card.dataset.file;
+    if (!owner || path.startsWith('sent:')) { return path; }
+    return owner.dataset.madeScope + path;
+  }
+
   function ask(what, path, extra) {
     if (window.onMesaMade) { window.onMesaMade(what, path, String(extra || '')); }
   }
@@ -30,7 +39,7 @@
   }
 
   /* Have the file at `path`, and then call `done` with it, or with nothing. */
-  function have(path, done) {
+  function have(path, done, tapped) {
     var file = files.get(path);
     if (!file) {
       file = { got: 0, parts: [], tries: 0, waits: [] };
@@ -40,6 +49,7 @@
       files.delete(path);
       files.set(path, file);
     }
+    if (tapped) { file.tapped = true; }
     if (file.url && Date.now() - file.asked < FRESH_MS) { done(file); return; }
     if (file.url) { done(file); }
     file.waits.push(done);
@@ -62,8 +72,8 @@
       var file = files.get(path);
       if (!file || !file.waits.length) { return; }
       if (!size) {
-        // What was sent is there at once, or not any more.
-        var wait = path.indexOf('sent:') === 0 ? 0 : TRIES_MS[file.tries];
+        // A deliberate tap needs immediate feedback. Only auto-previews retry.
+        var wait = file.tapped ? 0 : TRIES_MS[file.tries];
         file.tries += 1;
         if (wait && !file.url) {
           window.setTimeout(function () { read(path, file); }, wait);
@@ -96,7 +106,7 @@
       finish(file, true);
       if (old) {
         document.querySelectorAll('.made').forEach(function (card) {
-          if (card.dataset.file === path) { fill(card, file); }
+          if (key(card) === path) { fill(card, file); }
         });
         URL.revokeObjectURL(old);
       }
@@ -210,8 +220,9 @@
       var card = entry.target;
       near.unobserve(card);
       if (isAgain(card)) { card.remove(); return; }
-      have(card.dataset.file, function (file) {
-        if (!card.isConnected) { return; }
+      var path = key(card);
+      have(path, function (file) {
+        if (!card.isConnected || key(card) !== path) { return; }
         if (file) { fill(card, file); } else if (!card.classList.contains('there')) { gone(card); }
       });
     });
@@ -231,7 +242,7 @@
     var all = Array.from(node.querySelectorAll('.made'));
     if (node.matches('.made')) { all.push(node); }
     all.forEach(function (card) {
-      var file = files.get(card.dataset.file);
+      var file = files.get(key(card));
       // While the answer grows it is written again and again: what is there stays there.
       if (file && file.url && !isAgain(card)) { fill(card, file); }
       near.observe(card);
@@ -259,13 +270,16 @@
       if (called) { return; }
       called = true;
       done(file);
-    });
+    }, true);
   }
   // Also for the list of files.
-  window.mesaMade.open = function (path) {
+  window.mesaMade.open = function (path, card) {
     var kind = kindOf(path);
     if (!kind) { ask('open', path); return; }
-    haveOnce(path, function (file) { ask(file ? 'large' : 'open', path, kind); });
+    haveOnce(path, function (file) {
+      if (card && (!card.isConnected || key(card) !== path)) { return; }
+      ask(file ? 'large' : 'open', path, kind);
+    });
   };
   // A video that was sent. It can be long, so one sees that it comes.
   function openSent(card) {
@@ -279,16 +293,19 @@
   }
   var soundRequest = 0;
   function play(card) {
+    var path = key(card);
     var turn = ++soundRequest;
-    if (card.dataset.sound && card.dataset.sound === window.mesaMade.url(card.dataset.file)) {
-      window.mesaSound.toggle(card);
+    if (card.dataset.sound && card.dataset.sound === window.mesaMade.url(path)) {
+      window.mesaSound.toggle(card, path);
       return;
     }
-    haveOnce(card.dataset.file, function (file) {
-      if (turn !== soundRequest || !card.isConnected) { return; }
-      if (!file) { ask('open', card.dataset.file, 'sound'); return; }
+    card.setAttribute('aria-busy', 'true');
+    haveOnce(path, function (file) {
+      card.removeAttribute('aria-busy');
+      if (turn !== soundRequest || !card.isConnected || key(card) !== path) { return; }
+      if (!file) { ask('open', path, 'sound'); return; }
       fill(card, file);
-      window.mesaSound.toggle(card);
+      window.mesaSound.toggle(card, path);
     });
   }
 
@@ -300,12 +317,14 @@
     if (!file && !link) { return; }
     event.preventDefault();
     event.stopPropagation();
-    if (file && file.dataset.kind === 'sound') {
+    if (file && file.dataset.action === 'save') {
+      ask('save', key(file));
+    } else if (file && file.dataset.kind === 'sound') {
       play(file);
     } else if (file && file.classList.contains('sent-video')) {
       openSent(file);
     } else if (file) {
-      window.mesaMade.open(file.dataset.file);
+      window.mesaMade.open(key(file), file);
     } else {
       ask('server', link.getAttribute('href'));
     }

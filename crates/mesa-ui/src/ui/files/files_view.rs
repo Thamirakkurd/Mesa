@@ -335,7 +335,9 @@ fn FileRow(entry: FileEntry, picked: bool, picking: bool, mut app: Signal<AppMod
                 } else if is_dir {
                     app.read().list_dir(&path);
                 } else if made_kind(&path).is_some() {
-                    bridge::open_made(&path);
+                    if let Some(id) = &app.peek().active_project_id {
+                        bridge::open_made(&format!("project:{id}/{path}"));
+                    }
                 } else {
                     app.write().open_file(&path);
                 }

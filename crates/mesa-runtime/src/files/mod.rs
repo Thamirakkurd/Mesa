@@ -7,6 +7,7 @@
 
 pub mod assets;
 pub mod ignore;
+pub(crate) mod outputs;
 pub mod pack;
 pub mod ports;
 pub mod tree;

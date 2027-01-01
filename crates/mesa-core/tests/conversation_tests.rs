@@ -900,3 +900,26 @@ fn table_runs_and_seats_round_trip() {
     assert!(loaded[0].read_only_ctx && loaded[0].cross_critique);
     assert!(store.list_table_runs("missing").unwrap().is_empty());
 }
+
+#[test]
+fn shared_guest_output_requires_one_chat_and_a_named_file() {
+    let mut db = SqliteStore::open_in_memory().unwrap();
+    for (id, start, end) in [("a", 100, 200), ("b", 180, 300)] {
+        db.create_session(&session(id, start)).unwrap();
+        let mut reply = message(id, id, MessageRole::Assistant, start);
+        reply.content = "[Play](MESA.mp3)".into();
+        db.insert_message(&reply).unwrap();
+        db.record_usage(&mesa_core::UsageEvent {
+            message_id: id.into(),
+            session_id: id.into(),
+            created_at_ms: end,
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    assert!(db.owns_guest_output("a", "MESA.mp3", 150).unwrap());
+    assert!(!db.owns_guest_output("b", "MESA.mp3", 150).unwrap());
+    assert!(!db.owns_guest_output("a", "MESA.mp3", 185).unwrap());
+    assert!(!db.owns_guest_output("a", "MESA.mp3", 350).unwrap());
+    assert!(!db.owns_guest_output("a", "other.zip", 150).unwrap());
+}

@@ -284,7 +284,7 @@ impl Session {
 
     /// Read one project file for the code viewer.
     async fn read_project_file(&mut self, project_id: String, rel: String) {
-        if rel.starts_with('/') {
+        if rel.starts_with('/') || rel.starts_with("chat:") {
             return self.read_named_file(&project_id, &rel).await;
         }
         let Some((pid, _, root)) = self.project_root(&project_id).await else {
@@ -317,6 +317,9 @@ impl Session {
             Some(rest.to_owned())
         });
         if let Some(rel) = inside {
+            if self.active_project_id().await.as_deref() != Some(project_id) {
+                return self.emit_notice("files", false, gone(path)).await;
+            }
             return Box::pin(self.read_project_file(project_id.to_owned(), rel)).await;
         }
         let id = project_id.to_owned();

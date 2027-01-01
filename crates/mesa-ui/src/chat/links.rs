@@ -9,8 +9,8 @@ use crate::format::format_size;
 /// Turns the links and pictures of one part of an answer into what Mesa shows there.
 #[derive(Default)]
 pub(super) struct Links {
-    /// Whether each open link leads somewhere. If not, it is only text.
-    open: Vec<bool>,
+    /// Closing markup for each open link. Unsupported URLs keep just their words.
+    open: Vec<String>,
     /// The picture that is being read, and the words for it.
     picture: Option<(String, MadeKind, String)>,
     shown: Vec<String>,
@@ -44,8 +44,8 @@ impl Links {
             }
             Event::Start(Tag::Link { dest_url, .. }) => self.start(&dest_url, out),
             Event::End(TagEnd::Image | TagEnd::Link) => {
-                if self.open.pop() == Some(true) {
-                    out.push(Event::Html("</a>".into()));
+                if let Some(end) = self.open.pop().filter(|end| !end.is_empty()) {
+                    out.push(Event::Html(end.into()));
                 }
             }
             Event::Code(text) if !self.is_open() => {
@@ -101,9 +101,12 @@ impl Links {
 
     fn start(&mut self, dest: &str, out: &mut Vec<Event<'_>>) {
         self.names(dest);
-        let html = link_html(dest);
-        self.open.push(html.is_some());
-        out.extend(html.map(|html| Event::Html(html.into())));
+        if let Some((start, end)) = link_html(dest) {
+            self.open.push(end);
+            out.push(Event::Html(start.into()));
+        } else {
+            self.open.push(String::new());
+        }
     }
 
     /// Each picture and video shows once, however often it is named.
@@ -120,7 +123,7 @@ impl Links {
     }
 }
 
-/// What an answer shows by itself. A sound is only a link in it.
+/// What an answer shows by itself. A sound loads on a tap.
 fn shown_kind(path: &str) -> Option<MadeKind> {
     let (_, kind) = made_kind(path)?;
     (kind != MadeKind::Sound).then_some(kind)
@@ -163,15 +166,37 @@ fn made_html(path: &str, words: &str, kind: MadeKind, sure: bool) -> String {
 }
 
 /// An address opens outside, a file in Mesa. `None`: it leads nowhere, or would run something.
-fn link_html(dest: &str) -> Option<String> {
+fn link_html(dest: &str) -> Option<(String, String)> {
     let lower = dest.to_ascii_lowercase();
     let outside = ["https://", "http://", "mailto:"];
     if outside.iter().any(|scheme| lower.starts_with(scheme)) {
-        return Some(format!("<a href=\"{}\">", escape_html(dest)));
+        return Some((format!("<a href=\"{}\">", escape_html(dest)), "</a>".into()));
     }
-    let path = escape_html(&local_file(dest)?);
-    Some(format!(
-        "<a class=\"file-link\" role=\"button\" data-file=\"{path}\">"
+    let path = local_file(dest)?;
+    let file = escape_html(path.rsplit('/').next()?);
+    let button = format!(
+        "<button type=\"button\" class=\"file-link\" data-file=\"{}\"",
+        escape_html(&path)
+    );
+    if shown_kind(&path).is_some() {
+        return Some((format!("{button}>"), "</button>".into()));
+    }
+    // Keep Markdown formatting inside the primary button. The other action
+    // is a sibling, so hitting Save never starts playback or opens a viewer.
+    let archive = path.to_ascii_lowercase().ends_with(".zip");
+    let (primary, other, label) = if archive {
+        ("data-action=\"save\"", "open", "Open")
+    } else if made_kind(&path).is_some() {
+        ("data-kind=\"sound\" aria-pressed=\"false\"", "save", "Save")
+    } else {
+        ("data-action=\"open\"", "save", "Save")
+    };
+    Some((
+        format!("<span class=\"file-actions\">{button} {primary}><span class=\"file-label\">"),
+        format!(
+            "<span class=\"file-name\">{file}</span></span></button>\
+             {button} data-action=\"{other}\" aria-label=\"{label} {file}\">{label}</button></span>"
+        ),
     ))
 }
 

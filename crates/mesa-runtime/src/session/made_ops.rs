@@ -9,7 +9,9 @@ use std::time::UNIX_EPOCH;
 use mesa_proto::{made_kind, Assets, ClientBody, DaemonBody, MadePiece, SENT};
 
 use super::Session;
-use crate::pilot::paths::{guest_to_host, verify_confined};
+use crate::conv_writer::ConvCmd;
+use crate::files::outputs::{chat_dir, confined};
+use crate::pilot::paths::guest_to_host;
 
 /// So much goes to the page at once. It asks for the next piece itself, so a video never
 /// holds up the words of an answer.
@@ -35,7 +37,14 @@ impl Session {
                     .as_ref()
                     .filter(|(key, _)| at > 0 && key == &path);
                 let file = if let Some((_, host)) = cached {
-                    Some(host.clone())
+                    let session = path
+                        .strip_prefix(SENT)
+                        .and_then(|sent| sent.split_once('/'));
+                    if let Some((id, _)) = session {
+                        self.is_open_chat(id).await.then(|| host.clone())
+                    } else {
+                        None
+                    }
                 } else {
                     let host = self.made_file(&path).await.map(|file| file.host);
                     if path.starts_with(SENT) {
@@ -54,16 +63,21 @@ impl Session {
                     self.emit(DaemonBody::Made(piece)).await;
                 }
             }
-            ClientBody::OpenMade { path } => {
-                let Some(file) = self.made_file(&path).await else {
-                    return self.emit_notice("chat", false, gone(&path)).await;
+            ClientBody::OpenMade { ref path } | ClientBody::SaveMade { ref path } => {
+                let save = matches!(body, ClientBody::SaveMade { .. });
+                let Some(file) = self.made_file(path).await else {
+                    return self.emit_notice("files", false, gone(path)).await;
                 };
                 let asked = serde_json::json!({
                     "path": file.host.to_string_lossy(),
                     "name": file.name,
                 });
                 let host = &self.shared.transport;
-                let _ = host.host_request("open_file", &asked.to_string());
+                let action = if save { "download_file" } else { "open_file" };
+                if host.host_request(action, &asked.to_string()).is_err() {
+                    self.emit_notice("files", false, "Could not send the file to Android")
+                        .await;
+                }
             }
             ClientBody::ListAssets => self.emit_assets().await,
             _ => {}
@@ -90,24 +104,73 @@ impl Session {
         }
     }
 
-    /// The file at `path`, which counts from the open project unless it begins with `/`. Only
-    /// the workspace and Ubuntu's own folders are looked at, never what Mesa keeps for itself.
-    pub(super) async fn made_file(&self, path: &str) -> Option<MadeFile> {
-        if let Some(sent) = path.strip_prefix(SENT) {
+    /// A key names its owner as well as the guest path. In particular,
+    /// switching projects while a read is in flight cannot redirect the read.
+    pub(super) async fn made_file(&self, key: &str) -> Option<MadeFile> {
+        if let Some(sent) = key.strip_prefix(SENT) {
             return self.sent_file(sent).await;
         }
-        let project = self.active_project_dir().await;
+        let (chat, project, path) = if let Some(key) = key.strip_prefix("chat:") {
+            let (id, path) = key.split_once('/')?;
+            if !self.is_open_chat(id).await {
+                return None;
+            }
+            let session = self.get_session(id).await?;
+            let project = match session.project_id {
+                Some(id) => Some(self.get_project(&id).await?.root_path),
+                None => None,
+            };
+            (Some(id), project, path)
+        } else {
+            // The Files tab can also open a file without an open conversation.
+            let id = self.active_project_id().await?;
+            let path = match key.strip_prefix("project:") {
+                Some(key) => {
+                    let (owner, path) = key.split_once('/')?;
+                    (owner == id).then_some(path)?
+                }
+                None => key,
+            };
+            (None, Some(self.get_project(&id).await?.root_path), path)
+        };
+        let data = self.shared.data_dir();
         let guest = guest_path(path, project.as_deref());
-        let host = guest_to_host(self.shared.data_dir(), &guest).ok()?;
-        verify_confined(self.shared.data_dir(), &host).ok()?;
-        let name = host.file_name()?.to_string_lossy().into_owned();
-        host.is_file().then_some(MadeFile { host, guest, name })
+        let (host, shared) = output_path(data, chat, project.as_deref(), &guest)?;
+        let name = host.file_name()?.to_str()?.to_owned();
+        let meta = host.metadata().ok()?;
+        if !meta.is_file() || !confined(data, &host) {
+            return None;
+        }
+        if shared {
+            // Old installs did not isolate General outputs. Never look for
+            // them in the host project collection or guess by basename.
+            let changed_ms = meta
+                .modified()
+                .ok()?
+                .duration_since(UNIX_EPOCH)
+                .ok()?
+                .as_millis() as u64;
+            let (reply, receiver) = tokio::sync::oneshot::channel();
+            self.conv(ConvCmd::OwnsGuestOutput {
+                session_id: chat?.to_owned(),
+                name: name.clone(),
+                changed_ms,
+                reply,
+            });
+            if !receiver.await.ok()?.ok()? {
+                return None;
+            }
+        }
+        Some(MadeFile { host, guest, name })
     }
 
     /// The file that went with a message, from `chat/id/name`.
     async fn sent_file(&self, sent: &str) -> Option<MadeFile> {
         let mut parts = sent.splitn(3, '/');
         let (session_id, id) = (parts.next()?, parts.next()?);
+        if !self.is_open_chat(session_id).await {
+            return None;
+        }
         let file = self.find_file(session_id, id).await?;
         let host = PathBuf::from(file.local_path);
         host.is_file().then_some(MadeFile {
@@ -120,7 +183,7 @@ impl Session {
 
 pub(super) fn gone(path: &str) -> String {
     let name = path.rsplit('/').next().unwrap_or(path);
-    format!("{name} is not on the phone any more")
+    format!("{name} is unavailable in this chat or project")
 }
 
 /// The whole path of a file that an answer names.
@@ -136,6 +199,47 @@ fn guest_path(path: &str, project: Option<&str>) -> String {
         Some(project) => format!("/workspace/{project}/{path}"),
         None => format!("/workspace/{path}"),
     }
+}
+
+/// Map only the roots the chat can use. The boolean marks shared Ubuntu
+/// files, which need an ownership check before reading or exporting.
+fn output_path(
+    data: &Path,
+    chat: Option<&str>,
+    project: Option<&str>,
+    guest: &str,
+) -> Option<(PathBuf, bool)> {
+    let rel = guest.strip_prefix('/')?;
+    if rel.contains([':', '\\'])
+        || rel.contains(char::is_control)
+        || rel
+            .split('/')
+            .any(|part| matches!(part, "" | ".." | ".mesa"))
+    {
+        return None;
+    }
+    if guest.starts_with("/workspace/") {
+        if let Some(dir) = project {
+            if dir.is_empty() || dir.contains('/') || dir.starts_with('.') {
+                return None;
+            }
+            guest.strip_prefix(&format!("/workspace/{dir}/"))?;
+            return Some((data.join(rel), false));
+        }
+    } else if !guest.starts_with("/mnt/data/")
+        && !guest.starts_with("/root/")
+        && !guest.starts_with("/tmp/")
+    {
+        return None;
+    }
+    let home = chat_dir(data, chat?)?;
+    if guest.starts_with("/workspace/") || guest.starts_with("/mnt/data/") {
+        let private = home.join(rel);
+        if !matches!(private.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+            return Some((private, false));
+        }
+    }
+    Some((crate::ubuntu::ubuntu_rootfs_dir(data).join(rel), true))
 }
 
 /// `size` bytes are there in all. `known` is the state that the page has already.
@@ -179,6 +283,34 @@ mod tests {
             "/workspace/shop/out/a.jpg"
         );
         assert_eq!(guest_path("a.jpg", None), "/workspace/a.jpg");
+    }
+
+    #[test]
+    fn the_project_boundary_is_a_whole_path_component() {
+        let data = Path::new("/test");
+        let resolve = |path| {
+            output_path(
+                data,
+                Some("chat"),
+                Some("app"),
+                &guest_path(path, Some("app")),
+            )
+        };
+        let expected = Some((data.join("workspace/app/MESA.mp3"), false));
+        assert_eq!(resolve("MESA.mp3"), expected);
+        assert_eq!(resolve("/workspace/app/MESA.mp3"), expected);
+        for bad in [
+            "/workspace/app2/MESA.mp3",
+            "/workspace/other/a",
+            "../app2/a",
+            "/workspace/app/../foo",
+            "/workspace/app/.mesa/attachments/other/a",
+            "/mnt/data/../other/a",
+            "/workspace/MESA.mp3",
+            "/data/data/secrets",
+        ] {
+            assert!(resolve(bad).is_none(), "{bad}");
+        }
     }
 
     #[test]

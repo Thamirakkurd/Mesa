@@ -232,6 +232,7 @@ class MainActivity : ComponentActivity() {
                 "save_file" -> runOnUiThread { requestBackupCopy(payload, fromProject = true) }
                 "copy_picture" -> IO_EXECUTOR.execute { PictureOut.copy(applicationContext, payload) }
                 "save_picture" -> IO_EXECUTOR.execute { PictureOut.save(applicationContext, payload) }
+                "download_file" -> IO_EXECUTOR.execute { PictureOut.download(applicationContext, payload) }
                 "open_file" -> IO_EXECUTOR.execute { PictureOut.open(applicationContext, payload) }
                 // Long-press on the composer's +: newest photos and videos.
                 "recent_media" -> runOnUiThread {

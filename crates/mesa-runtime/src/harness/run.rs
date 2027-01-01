@@ -689,7 +689,7 @@ fn command(run: &HarnessRun, kind: LaunchKind<'_>, over_stdin: bool) -> Result<C
         // The model, the mode and the thread go with its first messages.
         HarnessId::Codex => codex_args(),
     };
-    let plan = build_exec_plan(
+    let mut plan = build_exec_plan(
         &run.launcher,
         &LaunchOptions {
             cols: 80,
@@ -713,6 +713,17 @@ fn command(run: &HarnessRun, kind: LaunchKind<'_>, over_stdin: bool) -> Result<C
         },
     )
     .map_err(|err| err.to_string())?;
+    if let ShellLauncher::Vroot { rootfs, .. } = &run.launcher {
+        if !run.chat_session_id.is_empty() {
+            crate::files::outputs::bind_outputs(
+                &mut plan,
+                rootfs,
+                &run.chat_session_id,
+                run.workspace.is_none(),
+            )
+            .map_err(|err| err.to_string())?;
+        }
+    }
     let mut cmd = plan.into_tokio_command(&[]);
     cmd.process_group(0);
     cmd.stdout(Stdio::piped())

@@ -237,8 +237,8 @@ impl Session {
         // With auto-approve, only the model's own questions come this way.
         let permission_tx = harness.asks().then(|| self.permission_tx());
         let model_label = selected_harness_model(model_id, &prefs.model_override);
-        // Quick / General chats (`guest_cwd == None`) never mount `/workspace`
-        // so they cannot access any project directory.
+        // General chats get a private /workspace in harness::run. Never
+        // pass the parent directory containing all projects to them.
         let workspace = guest_cwd.as_ref().map(|_| self.shared.workspace_root());
         let run = HarnessRun {
             id: harness,

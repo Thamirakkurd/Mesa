@@ -106,9 +106,11 @@ pub fn ChatPane(
         }
     }));
     let depth = usize::from(!session_id.is_empty());
+    let scope = format!("chat:{session_id}/");
 
     rsx! {
         div { id: "{SCROLLER_ID}", class: "chat-scroller", "data-nav-depth": "{depth}",
+            "data-made-scope": scope,
             div { class: "chat-column",
                 if has_more {
                     button {

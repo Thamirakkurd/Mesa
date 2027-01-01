@@ -1673,6 +1673,9 @@ fn draft_ui_frames_round_trip() {
     roundtrip_client(ClientBody::OpenMade {
         path: "/root/a.pdf".to_owned(),
     });
+    roundtrip_client(ClientBody::SaveMade {
+        path: "chat:ses_1/MESA.zip".to_owned(),
+    });
     roundtrip_daemon(DaemonBody::Made(MadePiece {
         path: "/root/a.jpg".to_owned(),
         mime: "image/jpeg".to_owned(),

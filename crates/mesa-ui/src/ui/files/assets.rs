@@ -30,7 +30,7 @@ pub fn Assets(all: Rc<AssetList>, needle: String) -> Element {
         PARTS.map(|(title, class, kind)| (title, class, of_kind(&all.files, kind, &needle)));
     let is_empty = parts.iter().all(|(.., files)| files.is_empty());
     rsx! {
-        div { class: "assets",
+        div { class: "assets", "data-made-scope": "project:{all.project_id}/",
             for (title, class, files) in parts {
                 if !files.is_empty() {
                     section { key: "{title}",
@@ -41,7 +41,7 @@ pub fn Assets(all: Rc<AssetList>, needle: String) -> Element {
                         div { class: "{class}",
                             for asset in files {
                                 div {
-                                    key: "{asset.path} {asset.size_bytes}",
+                                    key: "{all.project_id} {asset.path} {asset.size_bytes}",
                                     class: "asset",
                                     dangerous_inner_html: asset_html(asset),
                                 }

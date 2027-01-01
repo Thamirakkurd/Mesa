@@ -810,6 +810,10 @@ pub enum ClientBody {
     },
     /// Open the Android file picker to import a locally downloaded `.tzf` or `.tzf.gz` TinyASR model.
     ImportTinyAsrModel,
+    /// Copy a file named by an answer to Android Downloads.
+    SaveMade {
+        path: String,
+    },
 }
 
 /// Credit returned for a PTY stream after the client consumed `bytes`.

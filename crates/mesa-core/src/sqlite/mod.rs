@@ -251,6 +251,15 @@ impl ConversationStore for SqliteStore {
         self.message_files_impl(session_id, limit)
     }
 
+    fn owns_guest_output(
+        &self,
+        session_id: &str,
+        name: &str,
+        changed_ms: u64,
+    ) -> Result<bool, StoreError> {
+        self.owns_guest_output_impl(session_id, name, changed_ms)
+    }
+
     fn harness_prefs(&self) -> Result<Vec<HarnessPrefRow>, StoreError> {
         self.harness_prefs_impl()
     }

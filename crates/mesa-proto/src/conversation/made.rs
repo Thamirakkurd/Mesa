@@ -89,7 +89,17 @@ pub fn made_kind(path: &str) -> Option<(&'static str, MadeKind)> {
 /// elsewhere, or nowhere.
 pub fn local_file(link: &str) -> Option<String> {
     let link = link.trim();
-    let path = link.strip_prefix("file://").unwrap_or(link);
+    // A sandbox link is a guest path, never an authority or a general URI.
+    let path = if let Some(path) = link.strip_prefix("sandbox:") {
+        if !path.starts_with("/mnt/data/") && !path.starts_with("/workspace/") {
+            return None;
+        }
+        path
+    } else if let Some(path) = link.strip_prefix("file://") {
+        path.starts_with('/').then_some(path)?
+    } else {
+        link
+    };
     // `https:`, `mailto:`, `javascript:` and all the others.
     let scheme = path.split(['/', '.', '#', '?']).next().unwrap_or("");
     if path.starts_with("//") || path.starts_with('#') || scheme.contains(':') {
@@ -105,8 +115,18 @@ pub fn local_file(link: &str) -> Option<String> {
         }
         path = before;
     }
-    let is_path = !path.is_empty() && !path.contains(char::is_control);
-    is_path.then(|| path.to_owned())
+    // Recheck after decoding. In particular, a Markdown destination cannot
+    // impersonate one of the internal sent:, chat: or project: keys.
+    if path.is_empty()
+        || path.ends_with('/')
+        || path.starts_with("//")
+        || path.contains([':', '\\'])
+        || path.contains(char::is_control)
+        || path.split('/').any(|part| part == "..")
+    {
+        return None;
+    }
+    Some(path.to_owned())
 }
 
 /// Put back what stands as `%20` in an address.
@@ -141,6 +161,11 @@ mod tests {
             ("/root/.gemini/a%20b.jpg", "/root/.gemini/a b.jpg"),
             ("file:///root/a.jpg", "/root/a.jpg"),
             ("out/clip.mp4", "out/clip.mp4"),
+            ("sandbox:/mnt/data/MESA-F5-A.wav", "/mnt/data/MESA-F5-A.wav"),
+            (
+                "sandbox:/workspace/Some%20file.zip?x#y",
+                "/workspace/Some file.zip",
+            ),
             ("./logo.svg?raw=1", "./logo.svg"),
             ("src/main.rs#L42", "src/main.rs"),
             ("src/main.rs:42:7", "src/main.rs"),
@@ -156,6 +181,18 @@ mod tests {
             "data:text/html,x",
             "//evil.example/x.png",
             "#part",
+            "sandbox://server/mnt/data/out.zip",
+            "sandbox:/mnt/database/out.zip",
+            "sandbox:/mnt/data/%2e%2e/private",
+            "sandbox:/root/.ssh/key",
+            "file://server/share",
+            "sent%3Aother/id/file",
+            "project%3Aother/file",
+            "chat%3Aother/file",
+            "file%00.mp3",
+            "%2f%2fhost",
+            "../another/project",
+            "x%5c..%5cprivate",
             "",
         ] {
             assert_eq!(file(link), None, "{link}");

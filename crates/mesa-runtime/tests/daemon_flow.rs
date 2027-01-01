@@ -107,3 +107,143 @@ fn global_holder_is_idempotent_and_stop_clears_it() {
     global::stop();
     assert!(global::current().is_none());
 }
+
+#[test]
+fn general_file_links_read_open_and_save_only_their_own_outputs() {
+    use mesa_core::{ConversationStore, SqliteStore};
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    let (dir, path) = db("made.sqlite3");
+    let root = dir.path();
+    let mut store = SqliteStore::open(&path).unwrap();
+    for id in ["first", "second"] {
+        store
+            .create_session(&mesa_proto::SessionSummary {
+                id: id.into(),
+                title: id.into(),
+                provider_id: "anthropic".into(),
+                model_id: "model".into(),
+                thinking_level: ThinkingLevel::Off,
+                created_at_ms: 1,
+                updated_at_ms: 1,
+                project_id: None,
+            })
+            .unwrap();
+    }
+    store.set_active_session(Some("first")).unwrap();
+    drop(store);
+
+    let work = root.join("chat-files/first/workspace");
+    let sandbox = root.join("chat-files/first/mnt/data");
+    let other = root.join("chat-files/second/workspace");
+    for folder in [
+        &work,
+        &sandbox,
+        &other,
+        &root.join("workspace/project"),
+        &root.join("ubuntu/workspace"),
+    ] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    fs::write(work.join("MESA.mp3"), b"first").unwrap();
+    fs::write(work.join("MESA.zip"), b"PK").unwrap();
+    fs::write(work.join("Listen.html"), "<html>").unwrap();
+    fs::write(sandbox.join("MESA-F5-A.wav"), b"RIFF").unwrap();
+    fs::write(other.join("MESA.mp3"), b"second").unwrap();
+    fs::write(root.join("workspace/project/MESA.zip"), b"project").unwrap();
+    fs::write(root.join("ubuntu/workspace/unknown.zip"), b"no owner").unwrap();
+    symlink(&other, work.join("escape")).unwrap();
+    symlink(other.join("MESA.mp3"), work.join("link.mp3")).unwrap();
+
+    let transport = Arc::new(RecordingTransport::new());
+    let daemon = MesaDaemon::start(&path, transport.clone()).unwrap();
+    let epoch = daemon.attach_client();
+    let mut seq = 0;
+    let mut request = |body| {
+        seq += 1;
+        send(&daemon, epoch, seq, body);
+    };
+    let read = |path: &str| ClientBody::ReadMade {
+        path: path.into(),
+        at: 0,
+        known: 0,
+    };
+    request(read("chat:first/MESA.mp3"));
+    request(read("chat:first//mnt/data/MESA-F5-A.wav"));
+    request(ClientBody::OpenMade {
+        path: "chat:first/Listen.html".into(),
+    });
+    request(ClientBody::SaveMade {
+        path: "chat:first/MESA.zip".into(),
+    });
+    request(ClientBody::SaveMade {
+        path: "chat:first//mnt/data/MESA-F5-A.wav".into(),
+    });
+    for path in [
+        "chat:second/MESA.mp3",
+        "chat:first/../other",
+        "chat:first//workspace/project/MESA.zip",
+        "chat:first//mnt/data/../../mesa.db",
+        "chat:first/escape/MESA.mp3",
+        "chat:first/link.mp3",
+        "chat:first/unknown.zip",
+        "chat:first//etc/passwd",
+        "chat:first//mnt/database/x",
+        "chat:first/.mesa/attachments/other/file",
+        "MESA.zip",
+    ] {
+        request(ClientBody::SaveMade { path: path.into() });
+    }
+    request(ClientBody::SelectSession {
+        session_id: "second".into(),
+    });
+    request(read("chat:first/MESA.mp3"));
+    request(read("chat:second/MESA.mp3"));
+    assert!(wait_for(
+        || bodies(&transport)
+            .iter()
+            .filter(|body| matches!(body, DaemonBody::Made(_)))
+            .count()
+            == 4,
+        Duration::from_secs(5)
+    ));
+    let pieces: Vec<_> = bodies(&transport)
+        .into_iter()
+        .filter_map(|body| match body {
+            DaemonBody::Made(piece) => Some((piece.mime, piece.bytes)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        pieces,
+        vec![
+            ("audio/mpeg".into(), b"first".to_vec()),
+            ("audio/wav".into(), b"RIFF".to_vec()),
+            (String::new(), Vec::new()),
+            ("audio/mpeg".into(), b"second".to_vec()),
+        ]
+    );
+    let files: Vec<_> = transport
+        .host_requests()
+        .into_iter()
+        .filter(|(what, _)| matches!(what.as_str(), "open_file" | "download_file"))
+        .map(|(what, json)| {
+            (
+                what,
+                serde_json::from_str::<serde_json::Value>(&json).unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(files.len(), 3, "{files:?}");
+    for ((what, asked), (action, path)) in files.iter().zip([
+        ("open_file", work.join("Listen.html")),
+        ("download_file", work.join("MESA.zip")),
+        ("download_file", sandbox.join("MESA-F5-A.wav")),
+    ]) {
+        assert_eq!(what, action);
+        assert_eq!(asked["path"], path.to_str().unwrap());
+        assert_eq!(asked["name"], path.file_name().unwrap().to_str().unwrap());
+    }
+    daemon.shutdown();
+}

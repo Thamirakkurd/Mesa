@@ -267,6 +267,14 @@ pub trait ConversationStore {
         limit: usize,
     ) -> Result<Vec<(String, String)>, StoreError>;
 
+    /// Is the last change of a shared guest file attributable to this chat alone?
+    fn owns_guest_output(
+        &self,
+        session_id: &str,
+        name: &str,
+        changed_ms: u64,
+    ) -> Result<bool, StoreError>;
+
     /// Every persisted harness preference row, ordered by harness name.
     fn harness_prefs(&self) -> Result<Vec<HarnessPrefRow>, StoreError>;
 

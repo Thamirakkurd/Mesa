@@ -539,6 +539,7 @@ impl Session {
             }
             command @ (ClientBody::ReadMade { .. }
             | ClientBody::OpenMade { .. }
+            | ClientBody::SaveMade { .. }
             | ClientBody::ListAssets) => {
                 self.on_made_command(command).await;
                 Ok(())

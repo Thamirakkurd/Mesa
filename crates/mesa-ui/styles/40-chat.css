@@ -1239,3 +1239,87 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Local files in an answer. Both actions are native buttons, even before
+   the first piece of audio arrives. */
+.md .file-link {
+  min-width: 48px;
+  min-height: 48px;
+  padding: 0 6px;
+  border-radius: 14px;
+  color: var(--p);
+  text-decoration: underline;
+  touch-action: manipulation;
+}
+
+.file-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 6px 0;
+  padding: 4px;
+  background: var(--s2);
+  border-radius: 18px;
+}
+
+.md .file-actions .file-link {
+  padding: 6px 10px;
+  font: var(--t-row);
+  text-decoration: none;
+}
+
+.file-actions .file-link:first-child {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  text-align: start;
+}
+
+.file-actions .file-link:last-child {
+  background: var(--s3);
+}
+
+.file-actions .file-link:active {
+  background: var(--pc);
+  color: var(--on-pc);
+}
+
+.file-label {
+  min-width: 0;
+  flex: 1;
+}
+
+.file-name {
+  display: block;
+  color: var(--soft);
+  font: var(--t-small);
+  overflow-wrap: anywhere;
+}
+
+.file-actions [data-kind="sound"]:not(.there)::before {
+  content: "▶";
+}
+
+.file-actions [data-kind="sound"][aria-busy]::before {
+  content: "…";
+}
+
+.file-actions [data-action="save"]:first-child::before {
+  content: "↓";
+  font-size: 22px;
+}
+
+.file-actions .sound-play {
+  width: 32px;
+  height: 32px;
+}
+
+.file-actions .sound-shape {
+  display: none;
+}
+
+.file-actions small {
+  font: var(--t-small);
+}

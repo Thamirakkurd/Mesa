@@ -501,7 +501,7 @@ mod tests {
              <span class=\"made-name\">The map</span></span>"
         ));
         assert!(html.contains(
-            "<a class=\"file-link\" role=\"button\" data-file=\"/root/a b.jpg\">a b.jpg</a>"
+            "<button type=\"button\" class=\"file-link\" data-file=\"/root/a b.jpg\">a b.jpg</button>"
         ));
         assert_eq!(html.matches("class=\"made\"").count(), 1);
     }
@@ -519,11 +519,12 @@ mod tests {
     }
 
     #[test]
-    fn a_3d_model_stands_in_the_answer_and_a_sound_is_a_link() {
+    fn a_3d_model_shows_and_a_sound_waits_for_a_tap() {
         let html = html_of("[The smith](models/smith.glb) says [this](hello.wav).\n");
         assert!(html.contains("data-kind=\"model\" data-file=\"models/smith.glb\">"));
         assert_eq!(html.matches("class=\"made\"").count(), 1);
-        assert!(html.contains("data-file=\"hello.wav\">this</a>"));
+        assert!(html.contains("data-file=\"hello.wav\" data-kind=\"sound\""));
+        assert!(html.contains("class=\"file-label\">this<"));
         let asset = |path: &str| {
             crate::chat::asset_html(&mesa_proto::Asset {
                 path: path.to_owned(),
@@ -534,6 +535,33 @@ mod tests {
         assert!(model.ends_with("<b>a&lt;b</b><small class=\"asset-facts\">2.0 KiB</small>"));
         assert!(asset("sounds/jump.wav").contains("data-kind=\"sound\""));
         assert!(asset("notes.md").is_empty());
+    }
+
+    #[test]
+    fn general_downloads_are_buttons_while_streaming_and_on_replay() {
+        let mut doc = StreamingDoc::default();
+        doc.push("[Play](MESA.mp3), [Download](MESA.zip), [Player](Listen.html) ");
+        doc.push("[Voice](sandbox:/mnt/data/MESA-F5-A.wav)");
+        let html = doc.tail_view().prose_html;
+        doc.finish();
+        assert_eq!(doc.completed[0].html, html);
+        assert_eq!(html.matches("<button ").count(), 8);
+        assert_eq!(html.matches("data-kind=\"sound\"").count(), 2);
+        assert_eq!(html.matches("data-action=\"save\"").count(), 4);
+        assert!(html.contains("data-file=\"MESA.zip\" data-action=\"save\""));
+        assert!(html.contains("data-file=\"/mnt/data/MESA-F5-A.wav\""));
+        assert!(html.contains("data-file=\"Listen.html\" data-action=\"open\""));
+        assert!(!html.contains("href="));
+        assert_eq!(html, include_str!("../../tests/js/downloads.html"));
+    }
+
+    #[test]
+    fn file_buttons_escape_names_and_keep_formatted_labels() {
+        let html = html_of("[**Play**](sandbox:/mnt/data/a%22%3C%26.wav) [bad](../x.zip)");
+        assert!(html.contains("<strong>Play</strong>"));
+        assert!(html.contains("a&quot;&lt;&amp;.wav"));
+        assert!(!html.contains("x.zip"));
+        assert!(html.contains(" bad"));
     }
 
     #[test]

@@ -89,3 +89,60 @@ test('A tap before a sound arrives plays it, and a second tap stops it', () => i
   card.querySelector('.sound-play').click();
   check(!card.classList.contains('playing'), 'still playing');
 }));
+
+// The renderer test in chat/blocks.rs checks these exact buttons against streamed Markdown.
+const links = require('node:fs').readFileSync(require('node:path').join(__dirname, 'downloads.html'), 'utf8');
+
+test('Chat files have distinct touch targets for playing, opening and saving', () => inChrome({
+  scripts: ['mesa-sound.js', 'mesa-made.js'],
+  before: `
+    window.told = [];
+    window.onMesaMade = (...args) => told.push(args);
+    HTMLMediaElement.prototype.play = function () {
+      window.started = this.src;
+      return Promise.resolve();
+    };
+    document.querySelector('.md').onclick = () => { window.bubbled = true; };`,
+  body: `<div class="msg-assistant" data-made-scope="chat:first/" style="width:320px">
+    <div class="md"><div class="said"><div>${links}</div></div></div></div>`
+}, async () => {
+  const buttons = [...document.querySelectorAll('.file-link')];
+  const touch = (button) => {
+    const box = button.getBoundingClientRect();
+    check(box.width >= 48 && box.height >= 48 && box.right <= 320, button.outerHTML);
+    const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+    check(hit && button.contains(hit), 'obscured button ' + button.outerHTML);
+    hit.click();
+  };
+  const piece = (key, mime) => mesaMade.take(key, mime, 1, 1, 0, new Uint8Array([1]));
+  const [play, saveAudio, download, openZip, player, saveHtml, voice, saveVoice] = buttons;
+  check(!told.length && buttons.length === 8, 'files should wait for a tap');
+  touch(play);
+  check(told.shift().join() === 'read,chat:first/MESA.mp3,0 0', 'MP3 did not request bytes');
+  piece('chat:first/MESA.mp3', 'audio/mpeg');
+  check(started === mesaMade.url('chat:first/MESA.mp3'), 'wrong MP3');
+  touch(saveAudio);
+  check(play.getAttribute('aria-pressed') === 'true', 'save interrupted playback');
+  touch(play);
+  check(play.getAttribute('aria-pressed') === 'false', 'tap did not stop');
+  [download, openZip, player, saveHtml, saveVoice].forEach(touch);
+  check(told.map((event) => event.join()).join('|') === [
+    'save,chat:first/MESA.mp3,', 'save,chat:first/MESA.zip,', 'open,chat:first/MESA.zip,',
+    'open,chat:first/Listen.html,', 'save,chat:first/Listen.html,', 'save,chat:first//mnt/data/MESA-F5-A.wav,'
+  ].join('|'), JSON.stringify(told));
+  check(!window.bubbled, 'a file tap toggled the message');
+  told.length = 0;
+  touch(voice);
+  const wav = 'chat:first//mnt/data/MESA-F5-A.wav';
+  check(told.shift()[1] === wav, 'wrong sandbox request');
+  const owner = document.querySelector('[data-made-scope]');
+  owner.dataset.madeScope = 'chat:second/';
+  const last = started;
+  piece(wav, 'audio/wav');
+  check(last === started, 'late reply played in another chat');
+  touch(play);
+  check(told.shift().join() === 'read,chat:second/MESA.mp3,0 0', 'cache crossed chats');
+  piece('chat:second/MESA.mp3', 'audio/mpeg');
+  check(started !== last && started === mesaMade.url('chat:second/MESA.mp3'), 'stale audio');
+  touch(play);
+}));
