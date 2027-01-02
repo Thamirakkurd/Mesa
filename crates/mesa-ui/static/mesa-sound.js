@@ -66,6 +66,10 @@
       button.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path/></svg>';
       card.prepend(button);
       icon(card, PLAY);
+    }
+    // Chat buttons keep a stable size and need no second decode for a waveform.
+    if (card.classList.contains('file-link')) { return; }
+    if (!card.querySelector('.sound-shape')) {
       card.append(document.createElement('span'), document.createElement('small'));
       card.children[2].className = 'sound-shape';
     }
@@ -83,7 +87,7 @@
   }
 
   function mark(share) {
-    if (!playing) { return; }
+    if (!playing || playing.classList.contains('file-link')) { return; }
     playing.querySelectorAll('.sound-shape i').forEach(function (bar, at) {
       bar.classList.toggle('on', at < share * BARS);
     });

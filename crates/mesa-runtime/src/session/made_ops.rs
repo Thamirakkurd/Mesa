@@ -6,7 +6,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use mesa_proto::{made_kind, Assets, ClientBody, DaemonBody, MadePiece, SENT};
+use mesa_proto::{made_guest_path, made_kind, Assets, ClientBody, DaemonBody, MadePiece, SENT};
 
 use super::Session;
 use crate::conv_writer::ConvCmd;
@@ -134,7 +134,7 @@ impl Session {
             (None, Some(self.get_project(&id).await?.root_path), path)
         };
         let data = self.shared.data_dir();
-        let guest = guest_path(path, project.as_deref());
+        let guest = made_guest_path(path, project.as_deref());
         let (host, shared) = output_path(data, chat, project.as_deref(), &guest)?;
         let name = host.file_name()?.to_str()?.to_owned();
         let meta = host.metadata().ok()?;
@@ -153,7 +153,7 @@ impl Session {
             let (reply, receiver) = tokio::sync::oneshot::channel();
             self.conv(ConvCmd::OwnsGuestOutput {
                 session_id: chat?.to_owned(),
-                name: name.clone(),
+                guest: guest.clone(),
                 changed_ms,
                 reply,
             });
@@ -184,21 +184,6 @@ impl Session {
 pub(super) fn gone(path: &str) -> String {
     let name = path.rsplit('/').next().unwrap_or(path);
     format!("{name} is unavailable in this chat or project")
-}
-
-/// The whole path of a file that an answer names.
-fn guest_path(path: &str, project: Option<&str>) -> String {
-    if path.starts_with('/') {
-        return path.to_owned();
-    }
-    if let Some(rest) = path.strip_prefix("~/") {
-        return format!("/root/{rest}");
-    }
-    let path = path.trim_start_matches("./");
-    match project {
-        Some(project) => format!("/workspace/{project}/{path}"),
-        None => format!("/workspace/{path}"),
-    }
 }
 
 /// Map only the roots the chat can use. The boolean marks shared Ubuntu
@@ -276,13 +261,13 @@ mod tests {
     #[test]
     fn a_path_counts_from_the_project() {
         let project = Some("shop");
-        assert_eq!(guest_path("/root/a.jpg", project), "/root/a.jpg");
-        assert_eq!(guest_path("~/a.jpg", project), "/root/a.jpg");
+        assert_eq!(made_guest_path("/root/a.jpg", project), "/root/a.jpg");
+        assert_eq!(made_guest_path("~/a.jpg", project), "/root/a.jpg");
         assert_eq!(
-            guest_path("./out/a.jpg", project),
+            made_guest_path("./out/a.jpg", project),
             "/workspace/shop/out/a.jpg"
         );
-        assert_eq!(guest_path("a.jpg", None), "/workspace/a.jpg");
+        assert_eq!(made_guest_path("a.jpg", None), "/workspace/a.jpg");
     }
 
     #[test]
@@ -293,7 +278,7 @@ mod tests {
                 data,
                 Some("chat"),
                 Some("app"),
-                &guest_path(path, Some("app")),
+                &made_guest_path(path, Some("app")),
             )
         };
         let expected = Some((data.join("workspace/app/MESA.mp3"), false));

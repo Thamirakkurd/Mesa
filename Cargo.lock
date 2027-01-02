@@ -2099,6 +2099,7 @@ name = "mesa-core"
 version = "0.1.0"
 dependencies = [
  "mesa-proto",
+ "pulldown-cmark",
  "quick-xml",
  "rusqlite",
  "serde",

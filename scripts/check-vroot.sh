@@ -59,6 +59,21 @@ part() {
         /bin/sh -c '[ "$(pwd)" = /workspace/shop ] && [ "$(cat list)" = sold ] &&
             [ "$(ls /workspace)" = shop ] && echo new >made || echo "  FAILED"'
     [ "$(cat "$work/shop/made")" = new ] || echo "  FAILED"
+    # General CLI output binds precede -r, just as in ExecPlan::bind.
+    # The same guest paths in another chat must not see the first files.
+    mkdir -p "$guest/mnt/data"
+    for chat in first second; do
+        mkdir -p "$work/$chat"/{workspace,mnt/data}
+        part "General chat $chat" env -i "${home[@]}" VROOT_FORCE_L2S=1 \
+            "$work/bin/libvroot.so" --kill-on-exit --link2symlink --strict-id0 -w /root \
+            -b "$work/$chat/mnt/data:/mnt/data" -b "$work/$chat/workspace:/workspace" \
+            -r "$guest" -b /usr -b /sys /bin/sh -c '
+                test ! -e /workspace/shop && test ! -e /workspace/MESA.mp3 &&
+                test ! -e /mnt/data/voice.wav &&
+                echo "$1" >/workspace/MESA.mp3 && echo "$1" >/mnt/data/voice.wav' mesa "$chat"
+        [ "$(cat "$work/$chat/workspace/MESA.mp3")" = "$chat" ] || echo "  FAILED"
+        [ "$(cat "$work/$chat/mnt/data/voice.wav")" = "$chat" ] || echo "  FAILED"
+    done
     echo "== nothing is left of the links"
     find "$guest/.l2s" "$guest/work" -mindepth 1 | tee "$work/left"
     [ ! -s "$work/left" ] || echo "  FAILED"

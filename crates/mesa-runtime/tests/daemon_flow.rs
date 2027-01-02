@@ -132,7 +132,31 @@ fn general_file_links_read_open_and_save_only_their_own_outputs() {
             .unwrap();
     }
     store.set_active_session(Some("first")).unwrap();
-    drop(store);
+    // An answer from before per-chat mounts. Its files live in Ubuntu,
+    // separately from both the new output directory and the project bind.
+    store
+        .insert_message(&mesa_proto::ChatMessage {
+            id: "reply".into(),
+            session_id: "first".into(),
+            role: mesa_proto::MessageRole::Assistant,
+            content: "[Play](earlier.mp3) [Voice](sandbox:/mnt/data/old.wav)".into(),
+            thinking: String::new(),
+            status: mesa_proto::MessageStatus::Complete,
+            error_text: None,
+            input_tokens: Some(1),
+            output_tokens: Some(1),
+            created_at_ms: 1,
+            attachment_names: Vec::new(),
+            tool_trace: Vec::new(),
+            thinking_steps: Vec::new(),
+            tool_places: Vec::new(),
+            cached_input_tokens: 0,
+            thinking_tokens: 0,
+            vision_images: 0,
+            usage_cost_micro_usd: 0,
+            usage_billing: String::new(),
+        })
+        .unwrap();
 
     let work = root.join("chat-files/first/workspace");
     let sandbox = root.join("chat-files/first/mnt/data");
@@ -142,7 +166,8 @@ fn general_file_links_read_open_and_save_only_their_own_outputs() {
         &sandbox,
         &other,
         &root.join("workspace/project"),
-        &root.join("ubuntu/workspace"),
+        &root.join("ubuntu-26.04/workspace"),
+        &root.join("ubuntu-26.04/mnt/data"),
     ] {
         fs::create_dir_all(folder).unwrap();
     }
@@ -152,7 +177,19 @@ fn general_file_links_read_open_and_save_only_their_own_outputs() {
     fs::write(sandbox.join("MESA-F5-A.wav"), b"RIFF").unwrap();
     fs::write(other.join("MESA.mp3"), b"second").unwrap();
     fs::write(root.join("workspace/project/MESA.zip"), b"project").unwrap();
-    fs::write(root.join("ubuntu/workspace/unknown.zip"), b"no owner").unwrap();
+    fs::write(root.join("ubuntu.active"), "ubuntu-26.04").unwrap();
+    fs::write(root.join("ubuntu-26.04/workspace/unknown.zip"), b"no owner").unwrap();
+    fs::write(root.join("ubuntu-26.04/workspace/earlier.mp3"), b"old").unwrap();
+    fs::write(root.join("ubuntu-26.04/mnt/data/old.wav"), b"WAVE").unwrap();
+    store
+        .record_usage(&mesa_core::UsageEvent {
+            message_id: "reply".into(),
+            session_id: "first".into(),
+            created_at_ms: mesa_core::now_ms() + 1000,
+            ..Default::default()
+        })
+        .unwrap();
+    drop(store);
     symlink(&other, work.join("escape")).unwrap();
     symlink(other.join("MESA.mp3"), work.join("link.mp3")).unwrap();
 
@@ -169,6 +206,8 @@ fn general_file_links_read_open_and_save_only_their_own_outputs() {
         at: 0,
         known: 0,
     };
+    request(read("chat:first/earlier.mp3"));
+    request(read("chat:first//mnt/data/old.wav"));
     request(read("chat:first/MESA.mp3"));
     request(read("chat:first//mnt/data/MESA-F5-A.wav"));
     request(ClientBody::OpenMade {
@@ -199,13 +238,14 @@ fn general_file_links_read_open_and_save_only_their_own_outputs() {
         session_id: "second".into(),
     });
     request(read("chat:first/MESA.mp3"));
+    request(read("chat:second/earlier.mp3"));
     request(read("chat:second/MESA.mp3"));
     assert!(wait_for(
         || bodies(&transport)
             .iter()
             .filter(|body| matches!(body, DaemonBody::Made(_)))
             .count()
-            == 4,
+            == 7,
         Duration::from_secs(5)
     ));
     let pieces: Vec<_> = bodies(&transport)
@@ -218,8 +258,11 @@ fn general_file_links_read_open_and_save_only_their_own_outputs() {
     assert_eq!(
         pieces,
         vec![
+            ("audio/mpeg".into(), b"old".to_vec()),
+            ("audio/wav".into(), b"WAVE".to_vec()),
             ("audio/mpeg".into(), b"first".to_vec()),
             ("audio/wav".into(), b"RIFF".to_vec()),
+            (String::new(), Vec::new()),
             (String::new(), Vec::new()),
             ("audio/mpeg".into(), b"second".to_vec()),
         ]

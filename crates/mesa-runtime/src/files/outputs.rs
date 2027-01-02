@@ -33,6 +33,8 @@ pub(crate) fn bind_outputs(
         }
         let host = home.join(folder);
         for dir in [&host, &rootfs.join(folder)] {
+            // Check existing parents before creating anything in the guest.
+            crate::pilot::paths::reject_symlinks(dir, data).map_err(io::Error::other)?;
             fs::create_dir_all(dir)?;
             if !confined(data, dir) {
                 return Err(io::Error::other("Invalid output folder"));

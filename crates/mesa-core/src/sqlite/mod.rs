@@ -254,10 +254,10 @@ impl ConversationStore for SqliteStore {
     fn owns_guest_output(
         &self,
         session_id: &str,
-        name: &str,
+        guest: &str,
         changed_ms: u64,
     ) -> Result<bool, StoreError> {
-        self.owns_guest_output_impl(session_id, name, changed_ms)
+        self.owns_guest_output_impl(session_id, guest, changed_ms)
     }
 
     fn harness_prefs(&self) -> Result<Vec<HarnessPrefRow>, StoreError> {

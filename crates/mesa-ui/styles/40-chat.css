@@ -1252,11 +1252,16 @@
   touch-action: manipulation;
 }
 
+/* Keep trailing punctuation beside the file and reserve the same space
+   before and after the player is ready. */
 .file-actions {
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  vertical-align: middle;
   gap: 4px;
-  margin: 6px 0;
+  width: 19rem;
+  max-width: calc(100% - 0.55em);
+  margin: 3px 0;
   padding: 4px;
   background: var(--s2);
   border-radius: 18px;
@@ -1298,6 +1303,18 @@
   overflow-wrap: anywhere;
 }
 
+.file-actions .sound-play,
+.file-actions .file-link:first-child:not(.there)::before {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--p);
+  color: var(--on-p);
+}
+
 .file-actions [data-kind="sound"]:not(.there)::before {
   content: "▶";
 }
@@ -1311,15 +1328,7 @@
   font-size: 22px;
 }
 
-.file-actions .sound-play {
-  width: 32px;
-  height: 32px;
-}
-
-.file-actions .sound-shape {
-  display: none;
-}
-
-.file-actions small {
-  font: var(--t-small);
+.file-actions [data-action="open"]:first-child::before {
+  content: "↗";
+  font-size: 19px;
 }

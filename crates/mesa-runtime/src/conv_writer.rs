@@ -61,7 +61,7 @@ pub enum ConvCmd {
     },
     OwnsGuestOutput {
         session_id: String,
-        name: String,
+        guest: String,
         changed_ms: u64,
         reply: oneshot::Sender<Result<bool, StoreError>>,
     },
@@ -651,11 +651,11 @@ fn handle_conv_load<S: ConversationStore>(store: &mut S, cmd: ConvCmd) {
         } => load_generation(store, &session_id, &provider_id, history_limit, reply),
         ConvCmd::OwnsGuestOutput {
             session_id,
-            name,
+            guest,
             changed_ms,
             reply,
         } => {
-            let _ = reply.send(store.owns_guest_output(&session_id, &name, changed_ms));
+            let _ = reply.send(store.owns_guest_output(&session_id, &guest, changed_ms));
         }
         ConvCmd::LoadMessageFiles { session_id, reply } => {
             let result = store.message_files(&session_id, FILES_LIMIT);

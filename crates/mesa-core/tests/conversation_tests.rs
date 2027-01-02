@@ -907,7 +907,8 @@ fn shared_guest_output_requires_one_chat_and_a_named_file() {
     for (id, start, end) in [("a", 100, 200), ("b", 180, 300)] {
         db.create_session(&session(id, start)).unwrap();
         let mut reply = message(id, id, MessageRole::Assistant, start);
-        reply.content = "[Play](MESA.mp3)".into();
+        reply.content =
+            "[Play](MESA.mp3) [Voice](sandbox:/mnt/data/My%20Voice.wav) other.zip".into();
         db.insert_message(&reply).unwrap();
         db.record_usage(&mesa_core::UsageEvent {
             message_id: id.into(),
@@ -917,9 +918,26 @@ fn shared_guest_output_requires_one_chat_and_a_named_file() {
         })
         .unwrap();
     }
-    assert!(db.owns_guest_output("a", "MESA.mp3", 150).unwrap());
-    assert!(!db.owns_guest_output("b", "MESA.mp3", 150).unwrap());
-    assert!(!db.owns_guest_output("a", "MESA.mp3", 185).unwrap());
-    assert!(!db.owns_guest_output("a", "MESA.mp3", 350).unwrap());
-    assert!(!db.owns_guest_output("a", "other.zip", 150).unwrap());
+    assert!(db
+        .owns_guest_output("a", "/workspace/MESA.mp3", 150)
+        .unwrap());
+    assert!(!db
+        .owns_guest_output("b", "/workspace/MESA.mp3", 150)
+        .unwrap());
+    assert!(!db
+        .owns_guest_output("a", "/workspace/MESA.mp3", 185)
+        .unwrap());
+    assert!(!db
+        .owns_guest_output("a", "/workspace/MESA.mp3", 350)
+        .unwrap());
+    assert!(!db
+        .owns_guest_output("a", "/workspace/other.zip", 150)
+        .unwrap());
+    assert!(db
+        .owns_guest_output("a", "/mnt/data/My Voice.wav", 150)
+        .unwrap());
+    assert!(!db.owns_guest_output("a", "/root/MESA.mp3", 150).unwrap());
+    assert!(!db
+        .owns_guest_output("a", "/workspace/different/MESA.mp3", 150)
+        .unwrap());
 }

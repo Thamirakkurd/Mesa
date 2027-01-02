@@ -85,6 +85,21 @@ pub fn made_kind(path: &str) -> Option<(&'static str, MadeKind)> {
     found.map(|(_, mime, kind)| (*mime, *kind))
 }
 
+/// The whole path of a file that an answer names.
+pub fn made_guest_path(path: &str, project: Option<&str>) -> String {
+    if path.starts_with('/') {
+        return path.to_owned();
+    }
+    if let Some(rest) = path.strip_prefix("~/") {
+        return format!("/root/{rest}");
+    }
+    let path = path.trim_start_matches("./");
+    match project {
+        Some(project) => format!("/workspace/{project}/{path}"),
+        None => format!("/workspace/{path}"),
+    }
+}
+
 /// The path of a file on the phone that a link in an answer leads to. `None`: it leads
 /// elsewhere, or nowhere.
 pub fn local_file(link: &str) -> Option<String> {

@@ -271,7 +271,7 @@ pub trait ConversationStore {
     fn owns_guest_output(
         &self,
         session_id: &str,
-        name: &str,
+        guest: &str,
         changed_ms: u64,
     ) -> Result<bool, StoreError>;
 

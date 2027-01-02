@@ -117,10 +117,16 @@ test('Chat files have distinct touch targets for playing, opening and saving', (
   const piece = (key, mime) => mesaMade.take(key, mime, 1, 1, 0, new Uint8Array([1]));
   const [play, saveAudio, download, openZip, player, saveHtml, voice, saveVoice] = buttons;
   check(!told.length && buttons.length === 8, 'files should wait for a tap');
+  const position = () => buttons.map((button) => {
+    const rect = button.getBoundingClientRect();
+    return [rect.x, rect.y, rect.width, rect.height].join();
+  }).join('|');
+  const before = position();
   touch(play);
   check(told.shift().join() === 'read,chat:first/MESA.mp3,0 0', 'MP3 did not request bytes');
   piece('chat:first/MESA.mp3', 'audio/mpeg');
   check(started === mesaMade.url('chat:first/MESA.mp3'), 'wrong MP3');
+  check(before === position(), 'buttons moved during playback');
   touch(saveAudio);
   check(play.getAttribute('aria-pressed') === 'true', 'save interrupted playback');
   touch(play);

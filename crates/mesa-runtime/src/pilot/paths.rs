@@ -108,7 +108,7 @@ pub fn verify_confined(data_dir: &Path, host: &Path) -> Result<(), String> {
 }
 
 /// Walk `host` from `base` down and reject a symlink at any existing level.
-fn reject_symlinks(host: &Path, base: &Path) -> Result<(), String> {
+pub(crate) fn reject_symlinks(host: &Path, base: &Path) -> Result<(), String> {
     let relative = host.strip_prefix(base).unwrap_or(host);
     let mut current = base.to_path_buf();
     for component in relative.components() {
