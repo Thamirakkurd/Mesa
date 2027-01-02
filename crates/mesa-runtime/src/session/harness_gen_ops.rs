@@ -90,7 +90,7 @@ impl Session {
         // Chips claimed for this turn must not leak into the next one.
         let attachments = std::mem::take(&mut self.pending_turn_attachments);
         let mut prompt = self
-            .harness_prompt(provider_id, &resolved_model, text, &attachments)
+            .harness_prompt(session_id, provider_id, &resolved_model, text, &attachments)
             .await;
         if let Some(note) = self.draft_note(session_id).await {
             prompt = format!("{prompt}\n\n{note}");
@@ -153,6 +153,9 @@ impl Session {
             .project_of_chat(session_id)
             .await
             .map(|project| format!("/workspace/{}", project.root_path));
+        if guest_cwd.is_none() {
+            self.sync_legacy_general_attachments(session_id).await;
+        }
         let Some(launcher) = self.shared.launcher() else {
             self.fail_without_key(
                 assistant_id,
@@ -274,6 +277,7 @@ impl Session {
     /// guest-absolute (`/workspace/…`), as the footer lists.
     pub(super) async fn harness_prompt(
         &self,
+        session_id: &str,
         provider_id: &str,
         model_id: &str,
         text: &str,
@@ -282,7 +286,11 @@ impl Session {
         if attachments.is_empty() {
             return text.to_owned();
         }
-        let project = self.active_project_dir().await.unwrap_or_default();
+        let project = self
+            .project_of_chat(session_id)
+            .await
+            .map(|project| project.root_path)
+            .unwrap_or_default();
         let (expanded, needs_video_hint) =
             expand_harness_attachments(provider_id, model_id, attachments);
         let mentions: Vec<String> = expanded

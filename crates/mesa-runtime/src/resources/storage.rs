@@ -236,7 +236,12 @@ fn chats(data: &Path) -> Vec<PathBuf> {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         name.contains(".sqlite3") || name.contains(".db")
     });
-    let folders = ["workspace/.mesa/attachments", "pilot", "backups"];
+    let folders = [
+        "workspace/.mesa/attachments",
+        "chat-files",
+        "pilot",
+        "backups",
+    ];
     database
         .chain(folders.map(|folder| data.join(folder)))
         .collect()
@@ -313,6 +318,10 @@ mod tests {
         let model = put(data, "ubuntu/root/.mesa/models/a.gguf");
         put(data, "ubuntu/usr/bin/git");
         put(data, "mesa.sqlite3");
+        put(
+            data,
+            "chat-files/ses_1/workspace/.mesa/attachments/ses_1/clip.mp4",
+        );
         put(data, "workspace/demo/main.rs");
         std::fs::hard_link(&model, data.join("ubuntu/root/again.gguf")).expect("a link");
         let report = report(data, &[]);

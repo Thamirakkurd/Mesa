@@ -63,11 +63,15 @@ part() {
     # The same guest paths in another chat must not see the first files.
     mkdir -p "$guest/mnt/data"
     for chat in first second; do
-        mkdir -p "$work/$chat"/{workspace,mnt/data}
+        mkdir -p "$work/$chat/workspace/.mesa/attachments/$chat" "$work/$chat/mnt/data"
+        echo "att-$chat" >"$work/$chat/workspace/.mesa/attachments/$chat/clip.mp4"
         part "General chat $chat" env -i "${home[@]}" VROOT_FORCE_L2S=1 \
-            "$work/bin/libvroot.so" --kill-on-exit --link2symlink --strict-id0 -w /root \
+            "$work/bin/libvroot.so" --kill-on-exit --link2symlink --strict-id0 -w / \
             -b "$work/$chat/mnt/data:/mnt/data" -b "$work/$chat/workspace:/workspace" \
             -r "$guest" -b /usr -b /sys /bin/sh -c '
+                [ "$(pwd)" = / ] &&
+                [ "$(cat "/workspace/.mesa/attachments/$1/clip.mp4")" = "att-$1" ] &&
+                ( [ "$1" = first ] || [ ! -e /workspace/.mesa/attachments/first/clip.mp4 ] ) &&
                 test ! -e /workspace/shop && test ! -e /workspace/MESA.mp3 &&
                 test ! -e /mnt/data/voice.wav &&
                 echo "$1" >/workspace/MESA.mp3 && echo "$1" >/mnt/data/voice.wav' mesa "$chat"

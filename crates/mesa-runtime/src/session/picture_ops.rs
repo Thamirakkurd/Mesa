@@ -68,7 +68,7 @@ impl Session {
         .await;
     }
 
-    async fn files_of_chat(&self, session_id: &str) -> FilesByMessage {
+    pub(super) async fn files_of_chat(&self, session_id: &str) -> FilesByMessage {
         let (reply, receiver) = oneshot::channel();
         self.conv(ConvCmd::LoadMessageFiles {
             session_id: session_id.to_owned(),

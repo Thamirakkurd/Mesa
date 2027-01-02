@@ -92,6 +92,7 @@ impl Session {
             self.pending_turn_attachments.clear();
             return;
         };
+        self.adopt_pending_attachments(&session_id).await;
         if self.gens.values().any(|gen| gen.session_id == session_id) {
             self.enqueue_current(session_id, text, provider_id, model_id, thinking)
                 .await;

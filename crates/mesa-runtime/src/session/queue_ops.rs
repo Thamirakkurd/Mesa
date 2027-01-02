@@ -198,11 +198,20 @@ impl Session {
         // Claude drops a message whose id its session has seen, and that outlives Mesa.
         turn.id = new_id("q");
         let id = turn.id.clone();
+        turn.attachments = self
+            .adopt_attachments(&turn.session_id, turn.attachments)
+            .await;
         let say = match harness {
             Some(_) => Steer::Say {
                 id,
                 text: self
-                    .harness_prompt(&turn.provider_id, &model, &turn.text, &turn.attachments)
+                    .harness_prompt(
+                        &turn.session_id,
+                        &turn.provider_id,
+                        &model,
+                        &turn.text,
+                        &turn.attachments,
+                    )
                     .await,
                 files: Vec::new(),
             },

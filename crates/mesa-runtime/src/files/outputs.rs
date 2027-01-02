@@ -16,6 +16,11 @@ pub(crate) fn chat_dir(data: &Path, id: &str) -> Option<PathBuf> {
     valid.then(|| data.join("chat-files").join(id))
 }
 
+/// Private host directory bind-mounted at `/workspace` for a General chat (or draft).
+pub(crate) fn chat_workspace(data: &Path, id: &str) -> Option<PathBuf> {
+    chat_dir(data, id).map(|dir| dir.join("workspace"))
+}
+
 /// Only bind for chat CLIs. Project CLIs already have their own workspace bind.
 pub(crate) fn bind_outputs(
     plan: &mut ExecPlan,

@@ -1077,15 +1077,21 @@ impl Session {
         if !said.is_empty() {
             self.emit_queue(session_id).await;
         }
-        for turn in said {
+        for mut turn in said {
+            turn.attachments = self.adopt_attachments(session_id, turn.attachments).await;
             let text = self
                 .harness_prompt(
+                    session_id,
                     &turn.provider_id,
                     &turn.model_id,
                     &turn.text,
                     &turn.attachments,
                 )
                 .await;
+            if self.project_of_chat(session_id).await.is_none() && !turn.attachments.is_empty() {
+                self.mirror_general_attachments_to_shared_workspace(session_id, &turn.attachments)
+                    .await;
+            }
             self.pending_turn_attachments = turn.attachments;
             self.insert_user_words(session_id, &turn.text, mesa_core::now_ms())
                 .await;

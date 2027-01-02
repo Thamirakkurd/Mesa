@@ -1,6 +1,6 @@
 //! Attachment staging: SAF picks, live screenshots and chip-strip state.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use mesa_core::new_id;
@@ -82,7 +82,12 @@ impl Session {
             return;
         }
         let id = new_id("att");
-        let dir = self.attachment_dir_for_active_project().await;
+        let Some(target) = self.attachment_staging_target().await else {
+            self.emit_notice("files", false, "Could not stage that file")
+                .await;
+            return;
+        };
+        let dir = target.dir.clone();
         let (source, name, mime) = (
             Path::new(path).to_path_buf(),
             name.to_owned(),
@@ -103,8 +108,8 @@ impl Session {
                     // keyframes quietly in the background. Frames stay attached
                     // inside the video item and never appear as extra UI chips.
                     if let Some(launcher) = self.shared.launcher() {
-                        let workspace = self.shared.workspace_root();
-                        let project = self.active_project_dir().await.unwrap_or_default();
+                        let workspace = target.guest_workspace;
+                        let project = target.project_name;
                         let tx = self.aux_tx.clone();
                         tokio::spawn(async move {
                             let prepared =
@@ -145,7 +150,11 @@ impl Session {
             }
         };
         let id = new_id("att");
-        let target = self.attachment_dir_for_active_project().await;
+        let Some(target) = self.attachment_dir_for_active_project().await else {
+            self.emit_notice("files", false, "Could not attach the screenshot")
+                .await;
+            return;
+        };
         let name = format!("screen-{id}.jpg");
         let bytes = std::fs::read(&shot.staged_path);
         let result = match bytes {
@@ -179,11 +188,13 @@ impl Session {
     // time so Send can never race a detached prep task.)
 
     /// Attachments for a project are excluded from guest commits via `.mesa/`.
-    pub(super) async fn attachment_dir_for_active_project(&self) -> std::path::PathBuf {
+    /// General chats stage inside `<data>/chat-files/<chat>/workspace/.mesa/attachments/<chat>`
+    /// so the file lives directly inside the private `/workspace` bound into the guest.
+    pub(super) async fn attachment_staging_target(&self) -> Option<AttachmentTarget> {
         let data_dir = self.shared.data_dir().to_path_buf();
-        let project_dir = self
-            .active_project_dir()
-            .await
+        let project_name = self.active_project_dir().await;
+        let project_dir = project_name
+            .as_deref()
             .map(|name| self.shared.workspace_root().join(name));
         let result = project_dir
             .as_deref()
@@ -198,15 +209,190 @@ impl Session {
             Some(Some(id)) if !id.trim().is_empty() => id,
             _ => self.draft_key.clone(),
         };
-        let chat: String = chat
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-            .collect();
-        let dir = attachments::attachments_dir(&data_dir, project_dir.as_deref()).join(chat);
-        if let Err(err) = std::fs::create_dir_all(&dir) {
-            log::debug!("cannot create {}: {err}", dir.display());
+        let chat = attachments::sanitize_chat_key(&chat);
+        let dir =
+            match attachments::attachments_dir_for_chat(&data_dir, project_dir.as_deref(), &chat) {
+                Ok(dir) => dir,
+                Err(err) => {
+                    log::warn!("cannot prepare attachment folder: {err}");
+                    return None;
+                }
+            };
+        let (guest_workspace, project_name) = match project_name {
+            Some(name) => (self.shared.workspace_root(), name),
+            None => (
+                crate::files::outputs::chat_workspace(&data_dir, &chat)?,
+                String::new(),
+            ),
+        };
+        Some(AttachmentTarget {
+            dir,
+            guest_workspace,
+            project_name,
+        })
+    }
+
+    /// Staging folder for the active project or General chat/draft.
+    pub(super) async fn attachment_dir_for_active_project(&self) -> Option<PathBuf> {
+        self.attachment_staging_target()
+            .await
+            .map(|target| target.dir)
+    }
+
+    /// Move staged attachments into `session_id`'s guest-visible workspace folder
+    /// when they were staged under a pre-session `draft_*` key or another project.
+    pub(super) async fn adopt_attachments(
+        &self,
+        session_id: &str,
+        mut items: Vec<StagedAttachment>,
+    ) -> Vec<StagedAttachment> {
+        if items.is_empty() {
+            return items;
         }
-        dir
+        let data_dir = self.shared.data_dir().to_path_buf();
+        let project_dir = self
+            .project_of_chat(session_id)
+            .await
+            .map(|project| self.shared.workspace_root().join(project.root_path));
+        if let Some(dir) = project_dir.as_deref() {
+            if let Ok(true) = attachments::ensure_git_exclude(dir) {
+                log::debug!("added .mesa/ to guest git exclude");
+            }
+        }
+        let target_dir = match attachments::attachments_dir_for_chat(
+            &data_dir,
+            project_dir.as_deref(),
+            session_id,
+        ) {
+            Ok(dir) => dir,
+            Err(err) => {
+                log::warn!("cannot prepare attachment folder for {session_id}: {err}");
+                return items;
+            }
+        };
+        if !items.iter().any(|item| needs_relocate(item, &target_dir)) {
+            return items;
+        }
+        let moved = tokio::task::spawn_blocking(move || {
+            for item in &mut items {
+                if let Err(err) = attachments::relocate_attachment(
+                    &data_dir,
+                    project_dir.as_deref(),
+                    &target_dir,
+                    item,
+                ) {
+                    log::warn!("could not adopt attachment {}: {err}", item.id);
+                }
+            }
+            items
+        })
+        .await;
+        moved.unwrap_or_default()
+    }
+
+    /// Adopt `self.pending_turn_attachments` into `session_id`'s guest workspace.
+    pub(super) async fn adopt_pending_attachments(&mut self, session_id: &str) {
+        if self.pending_turn_attachments.is_empty() {
+            return;
+        }
+        let items = std::mem::take(&mut self.pending_turn_attachments);
+        self.pending_turn_attachments = self.adopt_attachments(session_id, items).await;
+    }
+
+    /// Copy any pre-isolation General attachments of `session_id` from
+    /// `<data>/workspace/.mesa/attachments/` into the chat's private `/workspace`.
+    pub(super) async fn sync_legacy_general_attachments(&self, session_id: &str) {
+        let data_dir = self.shared.data_dir().to_path_buf();
+        if !attachments::legacy_general_attachments_dir(&data_dir).is_dir() {
+            return;
+        }
+        let files = self.files_of_chat(session_id).await;
+        let mut recorded = Vec::new();
+        for (_, group) in files {
+            for item in group {
+                collect_attachment_paths(&item, &mut recorded);
+            }
+        }
+        let sid = session_id.to_owned();
+        let synced = tokio::task::spawn_blocking(move || {
+            attachments::sync_legacy_general_attachments(&data_dir, &sid, &recorded)
+        })
+        .await;
+        if let Ok(Err(err)) = synced {
+            log::warn!("could not sync legacy General attachments for {session_id}: {err}");
+        }
+    }
+
+    /// Mirror General chat attachments into `<data>/workspace/.mesa/attachments/<session_id>`
+    /// for text-only Orchestrator runs, which mount the shared workspace root for scratch worktrees.
+    pub(super) async fn mirror_general_attachments_to_shared_workspace(
+        &self,
+        session_id: &str,
+        items: &[StagedAttachment],
+    ) {
+        let data_dir = self.shared.data_dir().to_path_buf();
+        let chat = attachments::sanitize_chat_key(session_id);
+        let mut sources = Vec::new();
+        for item in items {
+            collect_attachment_paths(item, &mut sources);
+        }
+        if sources.is_empty() {
+            return;
+        }
+        let _ = tokio::task::spawn_blocking(move || {
+            let dest_dir = attachments::legacy_general_attachments_dir(&data_dir).join(&chat);
+            if crate::pilot::paths::reject_symlinks(&dest_dir, &data_dir).is_err()
+                || std::fs::create_dir_all(&dest_dir).is_err()
+                || !crate::files::outputs::confined(&data_dir, &dest_dir)
+            {
+                return;
+            }
+            for raw in sources {
+                let src = PathBuf::from(&raw);
+                let Some(name) = src.file_name() else {
+                    continue;
+                };
+                if crate::pilot::paths::reject_symlinks(&src, &data_dir).is_err()
+                    || !std::fs::symlink_metadata(&src).is_ok_and(|m| m.is_file())
+                    || !crate::files::outputs::confined(&data_dir, &src)
+                {
+                    continue;
+                }
+                let dst = dest_dir.join(name);
+                if dst == src
+                    || crate::pilot::paths::reject_symlinks(&dst, &data_dir).is_err()
+                    || dst.symlink_metadata().is_ok()
+                {
+                    continue;
+                }
+                let _ = std::fs::copy(&src, &dst);
+            }
+        })
+        .await;
+    }
+}
+
+/// Host staging directory plus the guest `/workspace` bind that exposes it.
+pub(super) struct AttachmentTarget {
+    pub(super) dir: PathBuf,
+    pub(super) guest_workspace: PathBuf,
+    pub(super) project_name: String,
+}
+
+fn needs_relocate(item: &StagedAttachment, target_dir: &Path) -> bool {
+    Path::new(&item.local_path).parent() != Some(target_dir)
+        || item
+            .video_frames
+            .iter()
+            .any(|frame| needs_relocate(frame, target_dir))
+}
+
+fn collect_attachment_paths(item: &StagedAttachment, out: &mut Vec<String>) {
+    if !item.local_path.is_empty() {
+        out.push(item.local_path.clone());
+    }
+    for frame in &item.video_frames {
+        collect_attachment_paths(frame, out);
     }
 }
 

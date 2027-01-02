@@ -97,7 +97,7 @@ impl Session {
         detail: &str,
     ) -> Option<String> {
         let id = new_id("att");
-        let dir = self.attachment_dir_for_active_project().await;
+        let dir = self.attachment_dir_for_active_project().await?;
         let (file_id, file_name) = (id.clone(), name.to_owned());
         let staged = tokio::task::spawn_blocking(move || {
             let mime = "text/plain".to_owned();
