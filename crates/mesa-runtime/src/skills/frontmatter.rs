@@ -136,9 +136,15 @@ fn parse_fields(lines: &[&str]) -> Result<ParsedSkill, String> {
         };
         let key = key.trim();
         let value = raw_value.trim();
-        if key == "description" && (value == ">" || value == "|") {
-            let (folded, next) = gather_folded(lines, i + 1, value == "|");
+        if key == "description" && is_block_scalar(value) {
+            let (folded, next) = gather_folded(lines, i + 1, value.starts_with('|'));
             description = folded;
+            i = next;
+            continue;
+        }
+        if key == "tags" && value.is_empty() {
+            let (list, next) = gather_list(lines, i + 1);
+            tags = list;
             i = next;
             continue;
         }
@@ -152,6 +158,11 @@ fn parse_fields(lines: &[&str]) -> Result<ParsedSkill, String> {
             _ => {}
         }
         i += 1;
+        // Skip indented continuation lines (e.g. YAML lists or nested maps
+        // under optional keys like `metadata:` or `allowed-tools:`).
+        while i < lines.len() && (lines[i].trim().is_empty() || is_indented(lines[i])) {
+            i += 1;
+        }
     }
     if name.trim().is_empty() {
         return Err("frontmatter requires a non-empty name".to_string());
@@ -173,11 +184,15 @@ fn parse_fields(lines: &[&str]) -> Result<ParsedSkill, String> {
     })
 }
 
+fn is_block_scalar(value: &str) -> bool {
+    matches!(value, ">" | ">-" | ">+" | "|" | "|-" | "|+")
+}
+
 /// Gather indented continuation lines for a folded description.
 fn gather_folded(lines: &[&str], start: usize, literal: bool) -> (String, usize) {
     let mut parts = Vec::new();
     let mut i = start;
-    while i < lines.len() && is_indented(lines[i]) {
+    while i < lines.len() && (lines[i].trim().is_empty() || is_indented(lines[i])) {
         let trimmed = lines[i].trim();
         if !trimmed.is_empty() {
             parts.push(trimmed.to_string());
@@ -186,6 +201,23 @@ fn gather_folded(lines: &[&str], start: usize, literal: bool) -> (String, usize)
     }
     let separator = if literal { "\n" } else { " " };
     (parts.join(separator), i)
+}
+
+/// Gather indented YAML list items (`- value`) under a multi-line key.
+fn gather_list(lines: &[&str], start: usize) -> (Vec<String>, usize) {
+    let mut items = Vec::new();
+    let mut i = start;
+    while i < lines.len() && (lines[i].trim().is_empty() || is_indented(lines[i])) {
+        let trimmed = lines[i].trim();
+        if let Some(rest) = trimmed.strip_prefix('-') {
+            let value = strip_quotes(rest.trim());
+            if !value.is_empty() {
+                items.push(value);
+            }
+        }
+        i += 1;
+    }
+    (items, i)
 }
 
 fn is_indented(line: &str) -> bool {
@@ -205,7 +237,11 @@ fn strip_quotes(value: &str) -> String {
 }
 
 fn split_tags(value: &str) -> Vec<String> {
-    value
+    let inner = value
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(value);
+    inner
         .split(',')
         .map(|tag| strip_quotes(tag.trim()))
         .filter(|tag| !tag.is_empty())
@@ -278,5 +314,38 @@ mod tests {
         };
         let rendered = render_skill_md(&skill);
         assert_eq!(parse_skill_md(&rendered).expect("reparse"), skill);
+    }
+
+    #[test]
+    fn parses_real_world_yaml_lists_chomped_blocks_and_nested_metadata() {
+        let raw = concat!(
+            "---\n",
+            "name: Agent Helper\n",
+            "description: >-\n",
+            "  Helps with workflows\n",
+            "  across repositories.\n",
+            "tags:\n",
+            "  - rust\n",
+            "  - \"cli\"\n",
+            "allowed-tools:\n",
+            "  - Read\n",
+            "  - Edit\n",
+            "metadata:\n",
+            "  source: local\n",
+            "---\n\n",
+            "# Agent Helper\n\nFollow the checklist.\n",
+        );
+        let parsed = parse_skill_md(raw).expect("parse real-world SKILL.md");
+        assert_eq!(parsed.name, "Agent Helper");
+        assert_eq!(
+            parsed.description,
+            "Helps with workflows across repositories."
+        );
+        assert_eq!(parsed.tags, vec!["rust", "cli"]);
+        assert_eq!(parsed.body, "# Agent Helper\n\nFollow the checklist.\n");
+
+        let inline_tags = "---\nname: Inline\ndescription: ok\ntags: [a, 'b']\n---\n\nbody\n";
+        let parsed = parse_skill_md(inline_tags).expect("parse bracketed tags");
+        assert_eq!(parsed.tags, vec!["a", "b"]);
     }
 }

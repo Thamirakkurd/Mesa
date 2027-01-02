@@ -277,3 +277,11 @@ fn peek_epoch_reads_only_the_header() {
     assert_eq!(peek_epoch(&bytes[..HEADER_LEN - 1]), None);
     assert_eq!(peek_epoch(&[]), None);
 }
+
+#[test]
+fn import_skill_from_file_round_trips() {
+    let frame = client(ClientBody::ImportSkillFromFile);
+    let bytes = encode_client_frame(&frame).expect("encodes");
+    let decoded = decode_client_frame(&bytes).expect("decodes");
+    assert_eq!(decoded, frame);
+}

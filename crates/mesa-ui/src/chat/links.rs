@@ -173,24 +173,20 @@ fn link_html(dest: &str) -> Option<(String, String)> {
         return Some((format!("<a href=\"{}\">", escape_html(dest)), "</a>".into()));
     }
     let path = local_file(dest)?;
-    let file = escape_html(path.rsplit('/').next()?);
     let button = format!(
         "<button type=\"button\" class=\"file-link\" data-file=\"{}\"",
         escape_html(&path)
     );
-    if shown_kind(&path).is_some() {
-        return Some((format!("{button}>"), "</button>".into()));
-    }
-    // Keep Markdown formatting inside the primary button. The other action
-    // is a sibling, so hitting Save never starts playback or opens a viewer.
-    let archive = path.to_ascii_lowercase().ends_with(".zip");
-    let (primary, other, label) = if archive {
+    // Only audio and downloadable archives/packages get an action card.
+    // Code, text and previewed media stay plain inline links in prose.
+    let (primary, other, label) = if is_download_file(&path) {
         ("data-action=\"save\"", "open", "Open")
-    } else if made_kind(&path).is_some() {
+    } else if matches!(made_kind(&path), Some((_, MadeKind::Sound))) {
         ("data-kind=\"sound\" aria-pressed=\"false\"", "save", "Save")
     } else {
-        ("data-action=\"open\"", "save", "Save")
+        return Some((format!("{button}>"), "</button>".into()));
     };
+    let file = escape_html(path.rsplit('/').next()?);
     Some((
         format!("<span class=\"file-actions\">{button} {primary}><span class=\"file-label\">"),
         format!(
@@ -198,6 +194,34 @@ fn link_html(dest: &str) -> Option<(String, String)> {
              {button} data-action=\"{other}\" aria-label=\"{label} {file}\">{label}</button></span>"
         ),
     ))
+}
+
+/// Archives and standalone downloadable files that warrant a Download/Open card.
+fn is_download_file(path: &str) -> bool {
+    let Some((_, ext)) = path.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "zip"
+            | "tar"
+            | "gz"
+            | "tgz"
+            | "bz2"
+            | "xz"
+            | "7z"
+            | "rar"
+            | "zst"
+            | "apk"
+            | "pdf"
+            | "docx"
+            | "xlsx"
+            | "pptx"
+            | "odt"
+            | "ods"
+            | "odp"
+            | "epub"
+    )
 }
 
 /// The address of something that runs on the phone itself.

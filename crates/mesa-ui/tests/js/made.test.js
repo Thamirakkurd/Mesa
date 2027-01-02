@@ -115,8 +115,8 @@ test('Chat files have distinct touch targets for playing, opening and saving', (
     hit.click();
   };
   const piece = (key, mime) => mesaMade.take(key, mime, 1, 1, 0, new Uint8Array([1]));
-  const [play, saveAudio, download, openZip, player, saveHtml, voice, saveVoice] = buttons;
-  check(!told.length && buttons.length === 8, 'files should wait for a tap');
+  const [play, saveAudio, download, openZip, player, voice, saveVoice] = buttons;
+  check(!told.length && buttons.length === 7, 'files should wait for a tap');
   const position = () => buttons.map((button) => {
     const rect = button.getBoundingClientRect();
     return [rect.x, rect.y, rect.width, rect.height].join();
@@ -131,10 +131,11 @@ test('Chat files have distinct touch targets for playing, opening and saving', (
   check(play.getAttribute('aria-pressed') === 'true', 'save interrupted playback');
   touch(play);
   check(play.getAttribute('aria-pressed') === 'false', 'tap did not stop');
-  [download, openZip, player, saveHtml, saveVoice].forEach(touch);
+  [download, openZip, saveVoice].forEach(touch);
+  player.click();
   check(told.map((event) => event.join()).join('|') === [
     'save,chat:first/MESA.mp3,', 'save,chat:first/MESA.zip,', 'open,chat:first/MESA.zip,',
-    'open,chat:first/Listen.html,', 'save,chat:first/Listen.html,', 'save,chat:first//mnt/data/MESA-F5-A.wav,'
+    'save,chat:first//mnt/data/MESA-F5-A.wav,', 'open,chat:first/Listen.html,'
   ].join('|'), JSON.stringify(told));
   check(!window.bubbled, 'a file tap toggled the message');
   told.length = 0;

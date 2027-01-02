@@ -529,3 +529,127 @@ fn multi_pick_stages_every_file_under_one_request_id() {
     assert_eq!(attachments(&transport), 2);
     daemon.shutdown();
 }
+
+#[test]
+fn import_skill_from_file_installs_and_cleans_up_staged_file() {
+    let transport = Arc::new(RecordingTransport::new());
+    let (dir, path) = db("skill_file_import.sqlite3");
+    let daemon = MesaDaemon::start(&path, transport.clone()).unwrap();
+    let epoch = daemon.attach_client();
+    wait_for_snapshot(&transport, |_| true, WAIT).expect("an app snapshot on attach");
+
+    send(&daemon, epoch, 1, ClientBody::ImportSkillFromFile);
+    let started = Instant::now();
+    let id = loop {
+        if let Some((_, id)) = transport
+            .host_requests()
+            .into_iter()
+            .find(|(kind, id)| kind == "pick_file" && id.starts_with("skill-"))
+        {
+            break id;
+        }
+        assert!(
+            started.elapsed() < WAIT,
+            "the skill pick request never reached the host"
+        );
+        thread::sleep(Duration::from_millis(10));
+    };
+
+    let staged = dir.path().join("SKILL.md");
+    std::fs::write(
+        &staged,
+        concat!(
+            "---\n",
+            "name: My Local Skill\n",
+            "description: Imported directly from disk.\n",
+            "category: Rust\n",
+            "tags:\n",
+            "  - local\n",
+            "  - md\n",
+            "---\n\n",
+            "# Steps\n\n- Do the thing.\n",
+        ),
+    )
+    .unwrap();
+    daemon.report_file_picked(
+        id.clone(),
+        staged.to_string_lossy().into_owned(),
+        "SKILL.md".to_owned(),
+        "text/markdown".to_owned(),
+    );
+
+    let started = Instant::now();
+    let imported = loop {
+        if let Some(summary) = bodies(&transport).into_iter().find_map(|body| match body {
+            DaemonBody::AppPatch(mesa_proto::AppPatch::SkillUpdated(skill))
+                if skill.slug == "my-local-skill" =>
+            {
+                Some(skill)
+            }
+            _ => None,
+        }) {
+            break summary;
+        }
+        assert!(started.elapsed() < WAIT, "imported skill never appeared");
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(imported.name, "My Local Skill");
+    assert_eq!(imported.description, "Imported directly from disk.");
+    assert_eq!(imported.category, "Rust");
+    assert!(imported.source_url.is_empty());
+    assert!(imported.enabled);
+    assert!(!staged.exists(), "staged temp file should be deleted");
+
+    // Inspect confirms the rendered SKILL.md was written to disk.
+    send(
+        &daemon,
+        epoch,
+        2,
+        ClientBody::InspectSkill {
+            slug: "my-local-skill".to_owned(),
+        },
+    );
+    let started = Instant::now();
+    let detail = loop {
+        if let Some(detail) = bodies(&transport).into_iter().find_map(|body| match body {
+            DaemonBody::SkillDetail(detail) if detail.slug == "my-local-skill" => Some(detail),
+            _ => None,
+        }) {
+            break detail;
+        }
+        assert!(started.elapsed() < WAIT, "skill detail never arrived");
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert!(detail.raw_markdown.contains("# Steps"));
+
+    // Picking a duplicate or malformed file reports a skills-scoped error notice.
+    let bad = dir.path().join("bad.md");
+    std::fs::write(&bad, "no frontmatter here").unwrap();
+    daemon.report_file_picked(
+        id,
+        bad.to_string_lossy().into_owned(),
+        "bad.md".to_owned(),
+        "text/markdown".to_owned(),
+    );
+    let started = Instant::now();
+    loop {
+        let saw_error = bodies(&transport).into_iter().any(|body| {
+            matches!(
+                body,
+                DaemonBody::Notice(notice)
+                    if notice.scope == "skills" && !notice.ok && notice.text.contains("Invalid SKILL.md")
+            )
+        });
+        if saw_error {
+            break;
+        }
+        assert!(
+            started.elapsed() < WAIT,
+            "invalid file notice never arrived"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!bad.exists(), "invalid staged temp file should be deleted");
+
+    daemon.shutdown();
+}

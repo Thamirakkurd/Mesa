@@ -58,6 +58,11 @@ impl Session {
             self.on_tinyasr_file_picked(path, name).await;
             return;
         }
+        if request_id.starts_with("skill") {
+            self.pending_pick.take();
+            self.on_skill_file_picked(path, name).await;
+            return;
+        }
         self.on_media_picked(request_id, path, name, mime).await;
     }
 

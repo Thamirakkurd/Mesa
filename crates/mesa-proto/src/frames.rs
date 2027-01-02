@@ -814,6 +814,8 @@ pub enum ClientBody {
     SaveMade {
         path: String,
     },
+    /// Open the Android file picker to import a local `SKILL.md` file.
+    ImportSkillFromFile,
 }
 
 /// Credit returned for a PTY stream after the client consumed `bytes`.

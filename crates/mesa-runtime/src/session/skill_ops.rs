@@ -4,7 +4,10 @@
 //! folders are mirrored into both harnesses. No credential is ever written to
 //! a skill folder or included in a snapshot.
 
-use mesa_core::SkillRow;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use mesa_core::{new_id, SkillRow};
 use mesa_proto::{AppPatch, CatalogSkill, ClientBody, DaemonBody, SkillSummary};
 use tokio::sync::oneshot;
 use tokio::task::JoinError;
@@ -32,6 +35,7 @@ impl Session {
                     .await
             }
             ClientBody::ImportSkillFromUrl { url } => self.import_url(&url).await,
+            ClientBody::ImportSkillFromFile => self.request_skill_file_import().await,
             ClientBody::ToggleSkill { slug, enabled } => self.toggle_skill(&slug, enabled).await,
             ClientBody::UpdateSkill { slug } => self.update_skill(&slug).await,
             ClientBody::UninstallSkill { slug } => self.uninstall_skill(&slug).await,
@@ -372,17 +376,98 @@ impl Session {
             .ok_or_else(|| "Skill download is too large".to_owned())
     }
 
+    /// Open the Android file picker to import a local `SKILL.md` file.
+    async fn request_skill_file_import(&mut self) {
+        let id = format!("skill-{}", new_id("pick"));
+        self.pending_pick = Some((id.clone(), "skill".to_owned()));
+        let _ = self.shared.transport.host_request("pick_file", &id);
+        self.emit_notice("skills", true, "Choose a SKILL.md file to import")
+            .await;
+    }
+
+    /// Read, parse and install a locally picked `SKILL.md` file.
+    pub(super) async fn on_skill_file_picked(&mut self, path: &str, name: &str) {
+        let source = PathBuf::from(path);
+        let read = tokio::task::spawn_blocking(move || read_staged_skill_file(&source)).await;
+        let raw = match read {
+            Ok(Ok(raw)) => raw,
+            Ok(Err(err)) => {
+                self.emit_notice("skills", false, err).await;
+                return;
+            }
+            Err(_) => {
+                self.emit_notice("skills", false, "Skill file read failed")
+                    .await;
+                return;
+            }
+        };
+        let parsed = match frontmatter::parse_skill_md(&raw) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                self.emit_notice("skills", false, format!("Invalid SKILL.md: {err}"))
+                    .await;
+                return;
+            }
+        };
+        let slug = import_file_slug(name, &parsed.name);
+        if !frontmatter::valid_slug(&slug) {
+            self.emit_notice(
+                "skills",
+                false,
+                "Imported skill name must contain ASCII letters or digits",
+            )
+            .await;
+            return;
+        }
+        if catalog::is_builtin(&slug) {
+            self.emit_notice("skills", false, "Cannot overwrite a built-in skill")
+                .await;
+            return;
+        }
+        if self.skill_exists(&slug).await {
+            self.emit_notice("skills", false, "A skill with this slug already exists")
+                .await;
+            return;
+        }
+        self.open_cli = None;
+        let row = SkillRow {
+            slug: slug.clone(),
+            name: parsed.name.clone(),
+            description: parsed.description.clone(),
+            category: parsed.category.clone(),
+            source_url: String::new(),
+            enabled: true,
+        };
+        let root = self.skill_root();
+        let written =
+            tokio::task::spawn_blocking(move || SkillStore::new(root).install(&slug, &parsed, ""))
+                .await;
+        self.finish_install(row, written).await;
+    }
+
     /// Parse and install a downloaded `SKILL.md` document.
     async fn install_imported(&mut self, bytes: &[u8], source_url: &str) {
         let raw = String::from_utf8_lossy(bytes);
-        let Ok(parsed) = frontmatter::parse_skill_md(&raw) else {
-            self.emit_notice("skills", false, "Imported SKILL.md is invalid")
+        let parsed = match frontmatter::parse_skill_md(&raw) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                self.emit_notice(
+                    "skills",
+                    false,
+                    format!("Imported SKILL.md is invalid: {err}"),
+                )
                 .await;
-            return;
+                return;
+            }
         };
         let slug = import_slug(source_url, &parsed.name);
         if !frontmatter::valid_slug(&slug) {
             self.emit_notice("skills", false, "Imported skill slug is invalid")
+                .await;
+            return;
+        }
+        if catalog::is_builtin(&slug) {
+            self.emit_notice("skills", false, "Cannot overwrite a built-in skill")
                 .await;
             return;
         }
@@ -487,23 +572,95 @@ async fn bounded_bytes(mut response: reqwest::Response) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// Derive a stable slug from an imported URL or parsed skill title.
-fn import_slug(source_url: &str, name: &str) -> String {
-    let tail = source_url
-        .trim_end_matches('/')
-        .rsplit('/')
+/// Read at most `MAX_IMPORT_BYTES` from a staged local skill file and clean it up.
+fn read_staged_skill_file(source: &Path) -> Result<String, String> {
+    let result = (|| {
+        let file = std::fs::File::open(source)
+            .map_err(|_| "Could not read selected SKILL.md file".to_owned())?;
+        let mut bytes = Vec::new();
+        file.take((MAX_IMPORT_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "Could not read selected SKILL.md file".to_owned())?;
+        if bytes.len() > MAX_IMPORT_BYTES {
+            return Err("Skill file is too large (max 512 KB)".to_owned());
+        }
+        if bytes.contains(&0) {
+            return Err("Selected file is not a UTF-8 SKILL.md file".to_owned());
+        }
+        String::from_utf8(bytes)
+            .map_err(|_| "Selected file is not a UTF-8 SKILL.md file".to_owned())
+    })();
+    let _ = std::fs::remove_file(source);
+    result
+}
+
+/// Normalize free-form text into a valid skill slug with collapsed dashes.
+fn slug_from_text(text: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !slug.is_empty() && !last_dash {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    let trimmed = slug.trim_matches('-');
+    let capped = if trimmed.len() > 64 {
+        &trimmed[..64]
+    } else {
+        trimmed
+    };
+    capped.trim_end_matches('-').to_owned()
+}
+
+/// Derive a stable slug from a locally picked file name and parsed skill title.
+fn import_file_slug(file_name: &str, name: &str) -> String {
+    let from_name = slug_from_text(name);
+    if frontmatter::valid_slug(&from_name) {
+        return from_name;
+    }
+    let stem = file_name
+        .rsplit(['/', '\\'])
         .next()
         .unwrap_or_default()
-        .trim_end_matches(".md");
-    let candidate = if frontmatter::valid_slug(tail) {
-        tail.to_owned()
+        .trim();
+    let stem = strip_markdown_ext(stem);
+    if !stem.eq_ignore_ascii_case("skill") {
+        let from_file = slug_from_text(stem);
+        if frontmatter::valid_slug(&from_file) {
+            return from_file;
+        }
+    }
+    String::new()
+}
+
+fn strip_markdown_ext(name: &str) -> &str {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".markdown") {
+        &name[..name.len() - ".markdown".len()]
+    } else if lower.ends_with(".md") {
+        &name[..name.len() - ".md".len()]
     } else {
-        name.to_ascii_lowercase()
-            .chars()
-            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
-            .collect()
-    };
-    let mut slug = candidate.trim_matches('-').to_owned();
-    slug.truncate(64);
-    slug
+        name
+    }
+}
+
+/// Derive a stable slug from an imported URL or parsed skill title.
+fn import_slug(source_url: &str, name: &str) -> String {
+    let tail = strip_markdown_ext(
+        source_url
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or_default(),
+    );
+    if !tail.eq_ignore_ascii_case("skill") && frontmatter::valid_slug(tail) {
+        let mut slug = tail.trim_matches('-').to_owned();
+        slug.truncate(64);
+        return slug.trim_end_matches('-').to_owned();
+    }
+    slug_from_text(name)
 }

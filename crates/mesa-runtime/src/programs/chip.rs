@@ -12,6 +12,7 @@ pub(super) const DRAW: [&str; 2] = ["blender", "godot"];
 /// The user has switched it off with `mesa-chip off`. Both Linux systems have the same home.
 const OFF: &str = "root/.config/mesa-chip-off";
 const NOT_USED: &str = "Not used";
+const SWITCHED_OFF: &str = "Switched off";
 
 /// Which chip draws for this program. Empty when it never draws, or when that is not known yet.
 pub fn of(data: &Path, id: &str) -> String {
@@ -19,9 +20,11 @@ pub fn of(data: &Path, id: &str) -> String {
         return String::new();
     }
     let driver = debian::folder(data).join("usr/lib/mesa-turnip/libturnip.so");
-    let off = ubuntu_rootfs_dir(data).join(OFF).exists();
-    if !Path::new(CHIP).exists() || !driver.is_file() || off {
+    if !Path::new(CHIP).exists() || !driver.is_file() {
         return NOT_USED.to_owned();
+    }
+    if ubuntu_rootfs_dir(data).join(OFF).exists() {
+        return SWITCHED_OFF.to_owned();
     }
     let said = debian::folder(data).join(SHARE).join("chip");
     read(&fs::read_to_string(said).unwrap_or_default())

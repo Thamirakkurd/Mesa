@@ -62,7 +62,7 @@ install | update)
     fi
     # Tried now, the first picture does not have to wait for it.
     case "$1" in
-    mesa-turnip) mesa-chip again > /dev/null ;;
+    mesa-turnip) mesa-chip on > /dev/null ;;
     blender | mesa-godot) [ ! -s /usr/lib/mesa-turnip/libturnip.so ] || mesa-chip > /dev/null ;;
     esac
     ;;

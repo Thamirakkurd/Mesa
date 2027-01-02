@@ -545,14 +545,33 @@ mod tests {
         let html = doc.tail_view().prose_html;
         doc.finish();
         assert_eq!(doc.completed[0].html, html);
-        assert_eq!(html.matches("<button ").count(), 8);
+        assert_eq!(html.matches("class=\"file-actions\"").count(), 3);
+        assert_eq!(html.matches("<button ").count(), 7);
         assert_eq!(html.matches("data-kind=\"sound\"").count(), 2);
-        assert_eq!(html.matches("data-action=\"save\"").count(), 4);
+        assert_eq!(html.matches("data-action=\"save\"").count(), 3);
         assert!(html.contains("data-file=\"MESA.zip\" data-action=\"save\""));
         assert!(html.contains("data-file=\"/mnt/data/MESA-F5-A.wav\""));
-        assert!(html.contains("data-file=\"Listen.html\" data-action=\"open\""));
+        assert!(html.contains(
+            "<button type=\"button\" class=\"file-link\" data-file=\"Listen.html\">Player</button>"
+        ));
         assert!(!html.contains("href="));
         assert_eq!(html, include_str!("../../tests/js/downloads.html"));
+    }
+
+    #[test]
+    fn source_code_links_stay_inline_while_audio_and_archives_get_cards() {
+        let html = html_of(
+            "See [chip.rs](file:///workspace/mesa/chip.rs#L21-L26) and \
+             [mesa-chip](file:///workspace/mesa/mesa-chip) plus [pack](out/app.tar.gz).\n",
+        );
+        assert!(html.contains(
+            "<button type=\"button\" class=\"file-link\" data-file=\"/workspace/mesa/chip.rs\">chip.rs</button>"
+        ));
+        assert!(html.contains(
+            "<button type=\"button\" class=\"file-link\" data-file=\"/workspace/mesa/mesa-chip\">mesa-chip</button>"
+        ));
+        assert_eq!(html.matches("class=\"file-actions\"").count(), 1);
+        assert!(html.contains("data-file=\"out/app.tar.gz\" data-action=\"save\""));
     }
 
     #[test]

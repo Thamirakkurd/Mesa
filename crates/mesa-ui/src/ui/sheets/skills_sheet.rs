@@ -258,20 +258,25 @@ fn SkillRowView(skill: mesa_proto::SkillSummary) -> Element {
     }
 }
 
-/// Inline creation and GitHub/URL import form.
+/// Inline creation, GitHub/URL import and local `SKILL.md` file import form.
 #[component]
 fn CreateTab() -> Element {
-    let mut mode = use_signal(|| false);
+    let mut mode = use_signal(|| 0usize);
     rsx! {
         div { class: "skill-create",
             Segmented {
                 label: "Add a skill".to_owned(),
-                options: vec!["Write a skill".to_owned(), "Import URL".to_owned()],
-                selected: usize::from(mode()),
-                on_select: move |index| mode.set(index == 1),
+                options: vec![
+                    "Write".to_owned(),
+                    "From URL".to_owned(),
+                    "From file".to_owned(),
+                ],
+                selected: mode(),
+                on_select: move |index| mode.set(index),
             }
-            div { hidden: !mode(), ImportForm {} }
-            div { hidden: mode(), CustomForm {} }
+            div { hidden: mode() != 0, CustomForm {} }
+            div { hidden: mode() != 1, ImportForm {} }
+            div { hidden: mode() != 2, ImportFileForm {} }
         }
     }
 }
@@ -328,6 +333,24 @@ fn ImportForm() -> Element {
                     url: url.read().trim().to_owned(),
                 }),
                 "Import skill"
+            }
+        }
+    }
+}
+
+/// Import a local `SKILL.md` file through the Android file picker.
+#[component]
+fn ImportFileForm() -> Element {
+    rsx! {
+        div { class: "skill-form",
+            p { class: "mcp-detail",
+                "Choose a SKILL.md file from your device. Frontmatter (name and description) is read automatically."
+            }
+            button {
+                class: "btn primary",
+                r#type: "button",
+                onclick: move |_| bridge::send_body(ClientBody::ImportSkillFromFile),
+                "Choose SKILL.md file…"
             }
         }
     }

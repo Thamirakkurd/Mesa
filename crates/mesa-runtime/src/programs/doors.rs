@@ -30,7 +30,7 @@ const CHIP: &str = r#"{"file_format_version": "1.0.1", "ICD": {"api_version": "1
 "library_path": "/usr/local/share/mesa/libturnip.so"}}
 "#;
 /// The game that `mesa-game new` begins with.
-const START: [(&str, &str); 11] = [
+const START: [(&str, &str); 10] = [
     ("coin.gd", include_str!("guest/start/coin.gd")),
     ("coin.tscn", include_str!("guest/start/coin.tscn")),
     ("font.tres", include_str!("guest/start/font.tres")),
@@ -38,7 +38,6 @@ const START: [(&str, &str); 11] = [
     ("hero.tscn", include_str!("guest/start/hero.tscn")),
     ("hud.gd", include_str!("guest/start/hud.gd")),
     ("hud.tscn", include_str!("guest/start/hud.tscn")),
-    ("icon.svg", include_str!("guest/start/icon.svg")),
     ("main.gd", include_str!("guest/start/main.gd")),
     ("main.tscn", include_str!("guest/start/main.tscn")),
     ("project.godot", include_str!("guest/start/project.godot")),
@@ -139,6 +138,7 @@ pub fn furnish(data: &Path) -> io::Result<()> {
     }
     let start = share.join("start");
     fs::create_dir_all(&start)?;
+    let _ = fs::remove_file(start.join("icon.svg"));
     for (name, text) in START {
         fs::write(start.join(name), text)?;
     }

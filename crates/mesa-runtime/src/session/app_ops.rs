@@ -345,6 +345,7 @@ impl Session {
             command @ (ClientBody::InstallCatalogSkill { .. }
             | ClientBody::CreateCustomSkill { .. }
             | ClientBody::ImportSkillFromUrl { .. }
+            | ClientBody::ImportSkillFromFile
             | ClientBody::ToggleSkill { .. }
             | ClientBody::UpdateSkill { .. }
             | ClientBody::UninstallSkill { .. }

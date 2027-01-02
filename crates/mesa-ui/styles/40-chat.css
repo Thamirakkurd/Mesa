@@ -1240,13 +1240,12 @@
   white-space: nowrap;
 }
 
-/* Local files in an answer. Both actions are native buttons, even before
-   the first piece of audio arrives. */
+/* Local files in an answer. Inline file references stay plain links;
+   audio and archive cards keep >= 48px native action buttons. */
 .md .file-link {
-  min-width: 48px;
-  min-height: 48px;
-  padding: 0 6px;
-  border-radius: 14px;
+  display: inline;
+  padding: 0 2px;
+  border-radius: 6px;
   color: var(--p);
   text-decoration: underline;
   touch-action: manipulation;
@@ -1268,7 +1267,13 @@
 }
 
 .md .file-actions .file-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 48px;
+  min-height: 48px;
   padding: 6px 10px;
+  border-radius: 14px;
   font: var(--t-row);
   text-decoration: none;
 }

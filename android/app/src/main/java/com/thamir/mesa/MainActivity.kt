@@ -568,8 +568,8 @@ class MainActivity : ComponentActivity() {
 
     /**
      * Stage a multi-select result in order. Photos and files take up to
-     * [MAX_PICKS]; ZIP, GGUF and Shizuku picks reuse the file picker but
-     * only ever want one document.
+     * [MAX_PICKS]; ZIP, GGUF, TinyASR, Shizuku and SKILL.md picks reuse the
+     * file picker but only ever want one document.
      */
     private fun stagePickedAll(uris: List<Uri>) {
         val id = pendingPickId
@@ -590,7 +590,11 @@ class MainActivity : ComponentActivity() {
         // The id flows through unchanged to nativeOnFilePicked.
         val ggufPick = requestId.startsWith("gguf")
         val pickLimit = if (ggufPick) MAX_GGUF_PICK_BYTES else MAX_PICK_BYTES
-        val scope = if (backupPick) "backup" else "files"
+        val scope = when {
+            backupPick -> "backup"
+            requestId.startsWith("skill") -> "skills"
+            else -> "files"
+        }
         val folder = File(filesDir, if (backupPick) "backups" else "staged")
         if (!folder.mkdirs() && !folder.isDirectory) {
             MesaNative.nativeReportHostNotice(scope, false, "Cannot stage picked file")

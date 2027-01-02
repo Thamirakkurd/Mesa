@@ -4,7 +4,6 @@ config_version=5
 
 config/name="@NAME@"
 run/main_scene="res://main.tscn"
-config/icon="res://icon.svg"
 
 [display]
 
